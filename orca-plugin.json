@@ -1,0 +1,142 @@
+{
+  "manifestVersion": 2,
+  "id": "mission-control-panel",
+  "name": "工作与聊天总控",
+  "version": "0.3.0",
+  "description": "Orca 右侧边栏工作与聊天总控面板：汇聚跨 Bot 事项、短期问答与项目工作树对话，提供 7 个互斥状态队列、单卡内嵌端到端流程轨、一键聚焦直达与多泳道全景图。",
+  "author": {
+    "name": "TAT-L",
+    "url": "https://github.com/TAT-L"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/TAT-L/orca-mission-control-panel",
+  "homepage": "https://github.com/TAT-L/orca-mission-control-panel",
+  "icon": "assets/icon.png",
+  "engines": {
+    "orca": ">=1.4.291"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "mission-control",
+        "title": "工作与聊天总控",
+        "icon": "layers",
+        "entry": "src/panel.html",
+        "ui": "html",
+        "whenHidden": "keep"
+      }
+    ],
+    "commands": [
+      {
+        "id": "mission-control.toggle",
+        "title": "打开/切换工作与聊天总控面板",
+        "when": "global"
+      },
+      {
+        "id": "mission-control.refresh",
+        "title": "刷新工作与聊天总控状态",
+        "when": "global"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "mission-control-capsule",
+        "text": "工作总控",
+        "icon": "layers",
+        "tone": "neutral",
+        "tooltip": "点击切换右侧「工作与聊天总控」侧边栏",
+        "command": "mission-control.toggle"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "workspace.removed"
+      },
+      {
+        "on": "workspace.changed"
+      },
+      {
+        "on": "agent.status.changed"
+      }
+    ],
+    "settings": [
+      {
+        "key": "obsidianPlanPath",
+        "title": "Obsidian 总控计划文件路径（严格只读）",
+        "description": "可选：指向本地 Obsidian Markdown 待办计划文件的绝对路径（严格只读）；留空或文件不存在时自动跳过且绝不写入。",
+        "type": "string",
+        "default": "",
+        "placeholder": "/path/to/Obsidian Vault/todo-plan.md",
+        "maxLength": 512
+      },
+      {
+        "key": "l2Enabled",
+        "title": "启用 L2 只读聚合（Items / 聊天 / Obsidian）",
+        "description": "关闭后强制仅使用 L1 原生 Host API 实时状态视图，不拉起本地 CLI 与文件读取。",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "l2RefreshIntervalSec",
+        "title": "L2 只读缓存刷新间隔（秒）",
+        "description": "控制后台 L2 轮询与防抖缓存 TTL，避免频繁拉起本地 CLI 子进程。",
+        "type": "integer",
+        "default": 25,
+        "minimum": 10,
+        "maximum": 300
+      },
+      {
+        "key": "showSourceBadges",
+        "title": "显示 L1 / L2 数据源溯源标",
+        "description": "默认隐藏保持界面极简清爽；开启后在任务行与工作区行展示 L1/L2 数据来源标。",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "defaultTaskGroupBy",
+        "title": "任务默认分组方式",
+        "description": "按状态分组（待拍板 → 进行中 → 已完成折叠）或按业务项目主线分组。",
+        "type": "string",
+        "default": "status",
+        "enum": ["status", "project"],
+        "enumLabels": ["按状态分组", "按项目主线分组"]
+      },
+      {
+        "key": "projectAliasRules",
+        "title": "自定义项目归属与别名规则（可选）",
+        "description": "每行（或分号分隔）一条「显示项目名 = 仓库名或关键词1, 关键词2」，用于将特定仓库或对话关键词归入指定项目分类；留空时自动按 Orca 中的真实 Git 仓库名识别。",
+        "type": "string",
+        "default": "",
+        "placeholder": "电商后台 = shop-api, erp, 订单\n移动端 = mobile-app, ios",
+        "maxLength": 2048,
+        "multiline": true
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "automation:read"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ]
+}
