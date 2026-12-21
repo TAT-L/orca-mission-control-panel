@@ -1,8 +1,5 @@
 import { execFile } from 'node:child_process'
-import { accessSync, constants as fsConstants, realpathSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { accessSync, constants as fsConstants } from 'node:fs'
 import { promisify } from 'node:util'
 import type { ProjectWorktreeRecord } from './project-chats'
 import type { ActiveViewFocus } from './protocol'
@@ -136,7 +133,6 @@ const ALLOWED_READ_ONLY_PREFIXES: readonly (readonly string[])[] = [
 const CHAT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9:_-]{0,159}$/
 const SESSION_TERMINAL_HANDLE = /^orca_session_id:[A-Za-z0-9][A-Za-z0-9-]{7,80}$/
 const AGENT_SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const REVEAL_AGENT_SESSION_SCRIPT = fileURLToPath(new URL('./reveal-agent-session.cjs', import.meta.url))
 
 export function isValidBotName(botName: unknown): botName is string {
   if (typeof botName !== 'string') return false
@@ -187,21 +183,6 @@ export function normalizeChatTitleInput(value: unknown): string {
     .trim()
   if (!cleaned) return ''
   return cleaned.length > 80 ? cleaned.slice(0, 80).trim() : cleaned
-}
-
-export function resolveOrcaElectronBinary(binaryPath: string): string {
-  let resolved = binaryPath
-  try {
-    resolved = realpathSync(binaryPath)
-  } catch {
-    // Keep the given path when it is not on disk yet (tests).
-  }
-  const marker = '.app/Contents/'
-  const idx = resolved.indexOf(marker)
-  if (idx >= 0) {
-    return `${resolved.slice(0, idx)}.app/Contents/MacOS/Orca`
-  }
-  return '/Applications/Orca.app/Contents/MacOS/Orca'
 }
 
 export function isAllowedReadOnlyArgs(args: readonly string[]): boolean {
@@ -355,12 +336,8 @@ export class OrcaCliReadOnlyRunner {
   private readonly concurrency: number
   private readonly maxDetailItems: number
   private readonly execImpl: ExecFileLike
-  private readonly hasCustomExecImpl: boolean
   private readonly readActiveViewImpl?: () => Promise<ActiveViewFocus | null>
   private readonly cleanEnv: Record<string, string | undefined>
-  private runtimeClient: {
-    call: (method: string, params?: unknown, options?: { timeoutMs?: number }) => Promise<{ result?: unknown }>
-  } | null = null
 
   constructor(options: CliRunnerOptions = {}) {
     const sourceEnv = options.env ?? process.env
@@ -368,7 +345,6 @@ export class OrcaCliReadOnlyRunner {
     this.timeoutMs = Math.max(1500, Math.min(15000, options.timeoutMs ?? 6000))
     this.concurrency = Math.max(1, Math.min(6, options.concurrency ?? 4))
     this.maxDetailItems = Math.max(0, Math.min(20, options.maxDetailItems ?? 8))
-    this.hasCustomExecImpl = Boolean(options.execImpl)
     this.readActiveViewImpl = options.readActiveViewImpl
     this.cleanEnv = buildCleanCliEnv(sourceEnv)
     this.execImpl =
@@ -383,149 +359,11 @@ export class OrcaCliReadOnlyRunner {
       })
   }
 
-  private getRuntimeClient(): {
-    call: (method: string, params?: unknown, options?: { timeoutMs?: number }) => Promise<{ result?: unknown }>
-  } {
-    if (this.runtimeClient) return this.runtimeClient
-    const electron = resolveOrcaElectronBinary(this.binaryPath)
-    const clientPath = path.join(
-      path.dirname(electron),
-      '../Resources/app.asar.unpacked/out/cli/runtime/client.js'
-    )
-    const req = createRequire(import.meta.url)
-    const mod = req(clientPath) as {
-      RuntimeClient: new () => {
-        call: (method: string, params?: unknown, options?: { timeoutMs?: number }) => Promise<{ result?: unknown }>
-      }
-    }
-    this.runtimeClient = new mod.RuntimeClient()
-    return this.runtimeClient
-  }
-
   async readActiveView(): Promise<ActiveViewFocus | null> {
     if (this.readActiveViewImpl) {
       return this.readActiveViewImpl()
     }
-    if (this.hasCustomExecImpl || !this.binaryPath.includes('.app/Contents/')) {
-      return null
-    }
-    try {
-      const client = this.getRuntimeClient()
-      const winRes = await client.call('window.list', undefined, { timeoutMs: 2000 })
-      const winResult = (winRes?.result ?? null) as {
-        windows?: Array<{
-          live?: boolean
-          focused?: boolean
-          kind?: string
-          view?: { activeWorkspace?: { workspaceKey?: string | null } | null } | null
-        }>
-      } | null
-      const windows = Array.isArray(winResult?.windows) ? winResult.windows : []
-      const liveWithWs = (w: (typeof windows)[number]) =>
-        Boolean(w && w.live !== false && typeof w.view?.activeWorkspace?.workspaceKey === 'string' && w.view.activeWorkspace.workspaceKey.trim())
-      const picked =
-        windows.find((w) => liveWithWs(w) && w.focused === true) ||
-        windows.find((w) => liveWithWs(w) && w.kind === 'main') ||
-        windows.find((w) => liveWithWs(w))
-      const workspaceKey = picked?.view?.activeWorkspace?.workspaceKey?.trim() || ''
-      if (!workspaceKey) return null
-
-      const worktreeSelector =
-        workspaceKey.startsWith('folder:') || workspaceKey.startsWith('id:')
-          ? workspaceKey
-          : `id:${workspaceKey}`
-
-      let tabsResult: {
-        activeGroupId?: string | null
-        activeTabId?: string | null
-        activeTabType?: string | null
-        tabGroups?: Array<{ id?: string | null; activeTabId?: string | null }>
-        tabs?: Array<{
-          id?: string | null
-          type?: string | null
-          title?: string | null
-          sessionId?: string | null
-          terminal?: string | null
-          parentTabId?: string | null
-          isActive?: boolean
-        }>
-      } | null = null
-      try {
-        const tabsRes = await client.call('session.tabs.list', { worktree: worktreeSelector }, { timeoutMs: 2000 })
-        tabsResult = (tabsRes?.result ?? null) as typeof tabsResult
-      } catch {
-        return { workspaceId: workspaceKey }
-      }
-
-      const tabs = Array.isArray(tabsResult?.tabs) ? tabsResult.tabs : []
-      const tabGroups = Array.isArray(tabsResult?.tabGroups) ? tabsResult.tabGroups : []
-      const activeGroupId = typeof tabsResult?.activeGroupId === 'string' ? tabsResult.activeGroupId : ''
-      const matchedGroup = activeGroupId ? tabGroups.find((g) => g && g.id === activeGroupId) : undefined
-      const activeTabId =
-        (typeof matchedGroup?.activeTabId === 'string' && matchedGroup.activeTabId.trim()) ||
-        (typeof tabsResult?.activeTabId === 'string' && tabsResult.activeTabId.trim()) ||
-        null
-
-      const activeTab =
-        (activeTabId ? tabs.find((t) => t && t.id === activeTabId) : undefined) ||
-        tabs.find((t) => t && t.isActive === true) ||
-        null
-
-      const effectiveTabId = activeTabId || (typeof activeTab?.id === 'string' ? activeTab.id.trim() : null)
-      const activeTabType =
-        (typeof activeTab?.type === 'string' && activeTab.type.trim()) ||
-        (typeof tabsResult?.activeTabType === 'string' && tabsResult.activeTabType.trim()) ||
-        null
-      const activeTabTitle =
-        typeof activeTab?.title === 'string' && activeTab.title.trim() ? activeTab.title.trim() : null
-
-      let activeSessionId: string | null = null
-      if (typeof activeTab?.sessionId === 'string' && activeTab.sessionId.trim()) {
-        activeSessionId = activeTab.sessionId.trim()
-      } else if (effectiveTabId) {
-        if (effectiveTabId.startsWith('agent-session:')) {
-          activeSessionId = effectiveTabId.slice('agent-session:'.length).trim() || null
-        } else if (effectiveTabId.startsWith('structured-agent-session-')) {
-          const rest = effectiveTabId.slice('structured-agent-session-'.length)
-          const colonIdx = rest.indexOf(':')
-          const extracted = (colonIdx >= 0 ? rest.slice(0, colonIdx) : rest).trim()
-          activeSessionId = extracted || null
-        }
-      }
-
-      let activeTerminalId: string | null = null
-      if (activeTabType === 'terminal') {
-        if (typeof activeTab?.terminal === 'string' && activeTab.terminal.trim()) {
-          activeTerminalId = activeTab.terminal.trim()
-        } else if (effectiveTabId) {
-          const handles = tabs
-            .filter(
-              (t) =>
-                t &&
-                t.type === 'terminal' &&
-                t.parentTabId === effectiveTabId &&
-                typeof t.terminal === 'string' &&
-                t.terminal.trim().length > 0
-            )
-            .map((t) => t.terminal!.trim())
-          if (handles.length === 1) {
-            activeTerminalId = handles[0]
-          }
-        }
-      }
-
-      return {
-        workspaceId: workspaceKey,
-        activeTabId: effectiveTabId,
-        activeTabType,
-        activeTabTitle,
-        activeSessionId,
-        activeTerminalId
-      }
-    } catch {
-      this.runtimeClient = null
-      return null
-    }
+    return null
   }
 
   async runJson<T>(args: readonly string[]): Promise<T> {
@@ -646,25 +484,6 @@ export class OrcaCliReadOnlyRunner {
       throw new Error('对话名称不能为空')
     }
     return this.runJson(['chat', 'rename', '--session', bare, '--name', safeName, '--json'])
-  }
-
-  /**
-   * Focus a structured project chat tab. `terminal switch` rejects these ids
-   * (`terminal_unsupported_for_agent_session`). The call is only
-   * `agentSession.reveal` for one UUID, through Orca's own local runtime client.
-   */
-  async revealAgentSession(sessionId: string): Promise<unknown> {
-    const bare = sessionId.trim().replace(/^orca_session_id:/, '')
-    if (!isValidAgentSessionId(bare)) {
-      throw new Error('Invalid agent session id')
-    }
-    const electron = resolveOrcaElectronBinary(this.binaryPath)
-    const { stdout } = await this.execImpl(electron, [REVEAL_AGENT_SESSION_SCRIPT, bare], {
-      env: { ...this.cleanEnv, ELECTRON_RUN_AS_NODE: '1' },
-      timeout: Math.max(this.timeoutMs, 15000),
-      maxBuffer: 1024 * 1024
-    })
-    return parseCliJsonEnvelope(stdout)
   }
 
   async openBotChat(chatId: string, botName: string): Promise<CliOpenChatResult> {

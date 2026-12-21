@@ -2720,4 +2720,108 @@ describe('flow-builder', () => {
     assert.equal(deltaChat?.project, 'delta-web')
     assert.equal(deltaChat?.categoryLabel, '项目 · delta-web')
   })
+
+  test('highlights active task via public activeContext and lastOpenedHint when activeFocus is null (v0.3.1)', () => {
+    const now = nowForQueues
+    const wt: HostWorkspaceRecord = {
+      id: 'wt:delta',
+      kind: 'worktree',
+      name: 'delta-web',
+      project: 'delta-web',
+      path: '/Users/demo/code/delta-web',
+      branch: 'refs/heads/main',
+      hostId: 'local',
+      status: { state: 'working', unread: false, terminalCount: 0, lastActivityAt: now - 100 }
+    }
+    const botWs: HostWorkspaceRecord = {
+      id: 'folder:assistant',
+      kind: 'folder',
+      name: '个人助理Bot',
+      path: '/Users/demo/.orca/bots/assistant',
+      branch: null,
+      hostId: 'local',
+      status: { state: 'done', unread: false, terminalCount: 1, lastActivityAt: now - 200 }
+    }
+    const baseCli: L2CliCollection = {
+      ok: true,
+      latencyMs: 5,
+      bots: [{ id: 'b1', name: '个人助理Bot', agent: 'antigravity', paused: false }],
+      items: [
+        {
+          number: 401,
+          status: 'in_progress',
+          title: 'Bot 任务 A',
+          owner: { name: '个人助理Bot' },
+          chat: { id: 'chat-401', title: '对话 A' },
+          lastActivityAt: now - 300
+        },
+        {
+          number: 402,
+          status: 'waiting',
+          title: 'Bot 任务 B',
+          owner: { name: '个人助理Bot' },
+          chat: { id: 'chat-402', title: '对话 B' },
+          lastActivityAt: now - 400
+        }
+      ],
+      chatsByBot: {
+        个人助理Bot: [
+          { id: 'chat-401', title: '对话 A', lastActivityAt: now - 300 },
+          { id: 'chat-402', title: '对话 B', lastActivityAt: now - 400 }
+        ]
+      },
+      projectWorktrees: [
+        {
+          worktreeId: wt.id,
+          workspaceKind: 'git',
+          repo: 'delta-web',
+          path: wt.path,
+          displayName: 'delta-web',
+          agents: [
+            {
+              orcaSessionId: 'sess-single',
+              conversationName: '唯一活跃项目对话',
+              state: 'working',
+              updatedAt: now - 100,
+              activity: { listed: true, status: 'working', unread: false, sortAt: now - 100 }
+            }
+          ]
+        }
+      ]
+    }
+    const build = (
+      activeContext: { workspaceId?: string; displayName: string; branch: string; terminals: { id: string }[] },
+      lastOpenedHint?: { taskId?: string | null; sessionId?: string | null; workspaceId?: string | null; at?: number } | null
+    ) =>
+      buildMissionControlSnapshot({
+        now,
+        workspaces: [wt, botWs],
+        projects: [],
+        automations: [],
+        activeContext,
+        activeFocus: null,
+        lastOpenedHint,
+        l2Cli: baseCli,
+        obsidian: null,
+        preferences: { ...PREFS, projectAliasRules: '' },
+        lastL2SuccessAt: now
+      })
+
+    // 1. Single active project chat in worktree highlights automatically
+    const wtSnap = build({ workspaceId: wt.id, displayName: wt.name, branch: 'main', terminals: [] })
+    assert.equal(wtSnap.currentOpen?.kind, 'task')
+    assert.equal(wtSnap.currentOpen?.taskId, 'task-project-sess-single')
+
+    // 2. Multi-task Bot workspace without hint falls back honestly to context
+    const botNoHint = build({ workspaceId: botWs.id, displayName: botWs.name, branch: '', terminals: [] })
+    assert.equal(botNoHint.currentOpen?.kind, 'context')
+
+    // 3. Multi-task Bot workspace with lastOpenedHint highlights hinted task
+    const botWithHint = build(
+      { workspaceId: botWs.id, displayName: botWs.name, branch: '', terminals: [] },
+      { taskId: 'task-item-402', workspaceId: botWs.id, at: now }
+    )
+    assert.equal(botWithHint.currentOpen?.kind, 'task')
+    assert.equal(botWithHint.currentOpen?.itemNumber, 402)
+  })
 })

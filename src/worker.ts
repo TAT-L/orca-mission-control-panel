@@ -179,7 +179,11 @@ export function createWorkerActivation(deps: WorkerDeps = {}) {
     let chatArchives: ChatArchiveMap = {}
     let archiveQueue = Promise.resolve()
 
-    function computeFocusFingerprint(focus: ActiveViewFocus | null, hint: LastOpenedHint | null): string {
+    function computeFocusFingerprint(
+      focus: ActiveViewFocus | null,
+      ctx: ActiveContextRecord,
+      hint: LastOpenedHint | null
+    ): string {
       return [
         focus?.workspaceId || '',
         focus?.activeTabId || '',
@@ -187,6 +191,10 @@ export function createWorkerActivation(deps: WorkerDeps = {}) {
         focus?.activeTabType || '',
         focus?.activeTabTitle || '',
         focus?.activeTerminalId || '',
+        ctx?.workspaceId || '',
+        ctx?.displayName || '',
+        ctx?.branch || '',
+        ctx?.terminals?.[0]?.id || '',
         hint?.taskId || ''
       ].join('\0')
     }
@@ -313,7 +321,7 @@ export function createWorkerActivation(deps: WorkerDeps = {}) {
         latestPrefs = prefs
         latestL1 = l1
         latestActiveFocus = activeFocus
-        lastFocusFingerprint = computeFocusFingerprint(activeFocus, lastOpenedHint)
+        lastFocusFingerprint = computeFocusFingerprint(activeFocus, l1.activeContext, lastOpenedHint)
 
         const snapshot = sanitizeJsonValue(
           buildMissionControlSnapshot({
@@ -364,11 +372,16 @@ export function createWorkerActivation(deps: WorkerDeps = {}) {
       const prefs = latestPrefs
       const l1 = latestL1
       const work = (async () => {
-        const activeFocus = prefs.l2Enabled ? await cliRunner.readActiveView().catch(() => null) : null
+        const [activeFocus, freshCtx] = await Promise.all([
+          prefs.l2Enabled ? cliRunner.readActiveView().catch(() => null) : Promise.resolve(null),
+          orca.host.call('workspace.readContext', {}).catch(() => null)
+        ])
         if (runtime.disposed || inFlightSnapshot) return
-        const nextFingerprint = computeFocusFingerprint(activeFocus, lastOpenedHint)
+        const nextContext = (freshCtx as ActiveContextRecord) ?? l1.activeContext
+        const nextFingerprint = computeFocusFingerprint(activeFocus, nextContext, lastOpenedHint)
         if (nextFingerprint === lastFocusFingerprint) return
 
+        l1.activeContext = nextContext
         latestActiveFocus = activeFocus
         lastFocusFingerprint = nextFingerprint
 
@@ -515,8 +528,7 @@ export function createWorkerActivation(deps: WorkerDeps = {}) {
               },
               focusTerminal: async (id) => orca.host.call('terminal.focus', { terminalId: id }),
               activateWorktree: async (id) => cliRunner.activateWorktree(id),
-              switchSessionTerminal: async (handle) => cliRunner.switchSessionTerminal(handle),
-              revealAgentSession: async (id) => cliRunner.revealAgentSession(id)
+              switchSessionTerminal: async (handle) => cliRunner.switchSessionTerminal(handle)
             }
           )
           if (result.ok) {

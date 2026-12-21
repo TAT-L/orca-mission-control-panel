@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "mission-control-panel",
   "name": "工作与聊天总控",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Orca 右侧边栏工作与聊天总控面板：汇聚跨 Bot 事项、短期问答与项目工作树对话，提供 7 个互斥状态队列、单卡内嵌端到端流程轨、一键聚焦直达与多泳道全景图。",
   "author": {
     "name": "TAT-L",

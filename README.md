@@ -1,4 +1,4 @@
-# 工作与聊天总控面板（`mission-control-panel` · v0.3.0）
+# 工作与聊天总控面板（`mission-control-panel` · v0.3.1）
 
 Orca 原生右侧边栏插件（`execution: "trusted-worker"` + HTML 面板 `whenHidden: "keep"` + 底部状态栏胶囊）。将跨 Bot 事项、未立项 Bot 短期问答与项目工作树对话收拢到一个清晰的队列工作台，提供免点开端到端流程轨、一键聚焦直达与多泳道全景图。
 
@@ -19,7 +19,7 @@ Orca 原生右侧边栏插件（`execution: "trusted-worker"` + HTML 面板 `whe
   - 问答与项目对话支持一键 `归档` / `恢复`（持久化于 `storage:own`），串行写入并阻止归档执行中/待确认对话，有新消息时自动重激活。
 - **精准直达与优雅降级**
   - Bot 事项与短期对话优先通过受限白名单 CLI 执行 `orca bot chats open <chatId> --bot <botName> --focus --json`；失败时回退至 `terminal.focus` → `workspace.open`；
-  - 项目工作树对话走 `projectChat.open`，无 PTY 的结构化会话通过 `agentSession.reveal` 按会话 UUID 聚焦；
+  - 项目工作树对话走 `projectChat.open`，仅通过公开 Host API（`workspace.open` / `terminal.focus`）与公开 CLI（`orca worktree activate` / `orca terminal switch`）跳转；无 PTY 的结构化会话会自动打开对应工作树；
   - 全部 Worker RPC 输出经严格 JSON 净值化，L2 不可用时保持诚实的 `l1` 状态提示。
 - **多泳道全景图 & 工作区实时视图**
   - 顶栏 `↗` 打开多泳道任务全景图，保留 `12px` 节点流程轨与互斥队列筛选；
@@ -72,7 +72,7 @@ Orca 原生右侧边栏插件（`execution: "trusted-worker"` + HTML 面板 `whe
 ## 运行环境与可选依赖
 
 - **Orca 版本**：`>= 1.4.291`
-- **系统说明**：核心队列、Bot 聚合、状态栏胶囊与常规工作区跳转适用于 Orca 插件运行时；无 PTY 项目对话的结构化会话聚焦（`src/reveal-agent-session.cjs`）及默认 CLI 路径查找目前针对 macOS 打包路径进行了适配（其他平台自动回退至 `PATH` / `workspace.open`）。
+- **系统说明**：核心队列、Bot 聚合、状态栏胶囊与跳转能力全部基于 Orca 公开 Host API 与公开 `orca` CLI（**零内部私有运行时模块依赖**）；默认 CLI 路径查找优先读取 `ORCA_CLI_COMMAND` / `ORCA_CLI_BIN_DIR` 并回退至常见安装路径与 `PATH`。
 - **可选：AI 自动起名**：重命名项目对话时可选调用本机 OpenAI 兼容接口（默认 `http://127.0.0.1:1234`，如 LM Studio）；未启动本地模型服务不影响面板其他任何功能。
 
 ## 本地开发与校验

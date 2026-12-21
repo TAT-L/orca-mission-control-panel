@@ -311,62 +311,47 @@ describe('navigation', () => {
     assert.equal(JSON.stringify(switched).includes('navigate.jump'), false)
 
     calls.length = 0
-    const chatHost: ProjectChatOpenHost = {
+    const nonPtyHost: ProjectChatOpenHost = {
       ...host([]),
       switchSessionTerminal: async (handle) => {
         calls.push(`switch:${handle}`)
         throw new Error('terminal_unsupported_for_agent_session')
-      },
-      revealAgentSession: async (id) => {
-        calls.push(`reveal:${id}`)
-        return {
-          ok: true,
-          sessionId: id,
-          workspaceId: 'repo::/tmp/runner',
-          agent: 'codex',
-          readable: true
-        }
       }
     }
-    const revealed = await openProjectWorktreeChat(
+    const activatedFallback = await openProjectWorktreeChat(
       {
         workspaceId: 'wt:setup',
         worktreeId: 'repo::/tmp/runner',
         sessionId: '7c641ca3-23a7-4ff9-89d3-9b545d033832'
       },
-      chatHost
+      nonPtyHost
     )
-    assert.equal(revealed.ok, true)
-    assert.equal(revealed.method, 'agentSession.reveal')
-    assert.equal(revealed.focused, true)
-    assert.equal(revealed.sessionId, '7c641ca3-23a7-4ff9-89d3-9b545d033832')
-    assert.equal(calls.includes('reveal:7c641ca3-23a7-4ff9-89d3-9b545d033832'), true)
-    assert.equal(JSON.stringify(revealed).includes('navigate.jump'), false)
+    assert.equal(activatedFallback.ok, true)
+    assert.equal(activatedFallback.method, 'worktree.activate')
+    assert.equal(activatedFallback.focused, false)
+    assert.equal(activatedFallback.sessionId, '7c641ca3-23a7-4ff9-89d3-9b545d033832')
+    assert.equal(JSON.stringify(activatedFallback).includes('navigate.jump'), false)
 
-    const unfocusedHost: ProjectChatOpenHost = {
+    const wsOnlyHost: ProjectChatOpenHost = {
       ...host([]),
+      activateWorktree: async () => {
+        throw new Error('worktree activate failed')
+      },
       switchSessionTerminal: async () => {
         throw new Error('terminal_unsupported_for_agent_session')
-      },
-      revealAgentSession: async (id) => ({
-        ok: true,
-        sessionId: id,
-        workspaceId: 'repo::/tmp/runner',
-        agent: 'codex',
-        focused: false
-      })
+      }
     }
-    const unfocused = await openProjectWorktreeChat(
+    const wsFallback = await openProjectWorktreeChat(
       {
         workspaceId: 'wt:setup',
         worktreeId: 'repo::/tmp/runner',
         sessionId: '7c641ca3-23a7-4ff9-89d3-9b545d033832'
       },
-      unfocusedHost
+      wsOnlyHost
     )
-    assert.equal(unfocused.ok, true)
-    assert.equal(unfocused.method, 'agentSession.reveal')
-    assert.equal(unfocused.focused, false)
+    assert.equal(wsFallback.ok, true)
+    assert.equal(wsFallback.method, 'workspace.open')
+    assert.equal(wsFallback.focused, false)
   })
 
   test('buildJumpFallbackHint quotes and sanitizes both chatId and botName safely (P2-1)', () => {

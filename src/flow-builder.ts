@@ -2605,6 +2605,88 @@ export function resolveCurrentOpenStatus(params: {
     }
   }
 
+  if (mode === 'full' && !sessionId && !terminalId && !isHomeTab && (!tabType || tabType === 'agent-session') && (wsId || matchedWs)) {
+    const effectiveWsId = wsId || normWorkspaceId(matchedWs?.id) || ''
+    const effectiveWsName = (matchedWs?.name || activeContext?.displayName || '').trim()
+    const isMatchedBotWs = Boolean(matchedWs && isBotWorkspace(matchedWs, cliBotNames))
+
+    const matchTaskToWorkspace = (
+      task: TaskFlowItem
+    ): { matched: boolean; stageSubLabel: string | null } => {
+      const targetWsId = normWorkspaceId(task.target?.workspaceId)
+      const targetWtId = normWorkspaceId(task.target?.worktreeId)
+      const primaryMatch =
+        Boolean(effectiveWsId && (targetWsId === effectiveWsId || targetWtId === effectiveWsId)) ||
+        Boolean(
+          effectiveWsName &&
+            (task.target?.workspaceName === effectiveWsName ||
+              (isMatchedBotWs && matchedWs && task.target?.botName === matchedWs.name))
+        )
+      if (primaryMatch) return { matched: true, stageSubLabel: null }
+
+      if (task.sourceType === 'orca') {
+        const stageHit = (task.stages || []).find(
+          (st) =>
+            Boolean(effectiveWsId && normWorkspaceId(st.target?.workspaceId) === effectiveWsId) ||
+            Boolean(isMatchedBotWs && matchedWs && st.target?.botName === matchedWs.name)
+        )
+        if (stageHit) {
+          return {
+            matched: true,
+            stageSubLabel: stageHit.bot ? `${stageHit.bot} · ${stageHit.short}` : stageHit.short
+          }
+        }
+      }
+      return { matched: false, stageSubLabel: null }
+    }
+
+    const buildWsTaskStatus = (t: TaskFlowItem, stageSubLabel: string | null): CurrentOpenStatus => {
+      const taskScopeLabel =
+        typeof t.itemNumber === 'number'
+          ? t.categoryKind === 'project'
+            ? `${t.project} #${t.itemNumber}`
+            : `#${t.itemNumber}`
+          : t.categoryKind === 'project'
+            ? t.project
+            : t.scopeSubLabel || t.categoryLabel
+      const out: CurrentOpenStatus = {
+        kind: 'task',
+        taskId: t.id,
+        title: t.title,
+        scopeLabel: taskScopeLabel,
+        subLabel: stageSubLabel,
+        stateLabel: t.replyLabel,
+        tone: toneForTask(t),
+        workspaceId: wsId || t.target.workspaceId || null,
+        sessionId: normFocusSessionId(t.chatId || t.target.sessionId || t.target.chatId) || null
+      }
+      if (typeof t.itemNumber === 'number') {
+        out.itemNumber = t.itemNumber
+      }
+      return out
+    }
+
+    const hintTaskId = (lastOpenedHint?.taskId || '').trim()
+    if (hintTaskId) {
+      const hintedTask = tasks.find((t) => t.id === hintTaskId)
+      if (hintedTask) {
+        const match = matchTaskToWorkspace(hintedTask)
+        if (match.matched) {
+          return buildWsTaskStatus(hintedTask, match.stageSubLabel)
+        }
+      }
+    }
+
+    if (matchedWs && matchedWs.kind === 'worktree') {
+      const wtProjectTasks = tasks.filter(
+        (t) => t.status !== 'done' && t.chatKind === 'project' && matchTaskToWorkspace(t).matched
+      )
+      if (wtProjectTasks.length === 1) {
+        return buildWsTaskStatus(wtProjectTasks[0], null)
+      }
+    }
+  }
+
   const scopeLabel =
     matchedWs && isBotWorkspace(matchedWs, cliBotNames)
       ? matchedWs.name

@@ -50,31 +50,23 @@ describe('cli-runner', () => {
     assert.equal(isAllowedReadOnlyArgs(['orchestration', 'send']), false)
   })
 
-  test('reveals a project chat only by agent session UUID and never via a free-form CLI command (v0.2.5)', async () => {
-    const calls: Array<{ file: string; args: readonly string[] }> = []
-    const sessionId = '7b15236b-459d-4f8e-b265-bc46b8c4ea73'
-    const runner = new OrcaCliReadOnlyRunner({
-      binaryPath: '/Applications/Orca.app/Contents/Resources/bin/orca',
-      execImpl: async (file, args) => {
-        calls.push({ file, args })
-        return {
-          stdout: JSON.stringify({
-            ok: true,
-            result: { ok: true, sessionId, workspaceId: 'wt-setup', agent: 'codex', readable: true }
-          }),
-          stderr: ''
-        }
-      }
+  test('readActiveView returns null by default without accessing internal modules and honors injected readActiveViewImpl', async () => {
+    const defaultRunner = new OrcaCliReadOnlyRunner({
+      binaryPath: '/Applications/Orca.app/Contents/Resources/bin/orca'
     })
-    const revealed = (await runner.revealAgentSession(sessionId)) as { ok?: boolean; sessionId?: string }
-    assert.equal(revealed.ok, true)
-    assert.equal(revealed.sessionId, sessionId)
-    assert.equal(calls.length, 1)
-    assert.equal(calls[0]?.file.endsWith('/Contents/MacOS/Orca'), true)
-    assert.equal(calls[0]?.args[0]?.endsWith('reveal-agent-session.cjs'), true)
-    assert.equal(calls[0]?.args[1], sessionId)
-    await assert.rejects(() => runner.revealAgentSession('orca_session_id:not a session'))
-    assert.equal(calls.length, 1)
+    assert.equal(await defaultRunner.readActiveView(), null)
+
+    const injectedFocus = {
+      workspaceId: 'folder:assistant',
+      activeTabId: 'agent-session:test-id',
+      activeTabType: 'agent-session',
+      activeSessionId: 'test-id'
+    }
+    const injectedRunner = new OrcaCliReadOnlyRunner({
+      binaryPath: '/mock/orca',
+      readActiveViewImpl: async () => injectedFocus
+    })
+    assert.deepEqual(await injectedRunner.readActiveView(), injectedFocus)
   })
 
   test('resolves ORCA_CLI_COMMAND and strips bot-bound env vars', () => {
