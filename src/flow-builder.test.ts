@@ -6,6 +6,7 @@ import {
   deriveStagesFromItem,
   describeToolActivity,
   extractScheduledWaitInfo,
+  extractEndedScheduledWaitInfo,
   formatRelativeTime,
   formatStatusBarPayload,
   inferProjectLabel,
@@ -2823,5 +2824,119 @@ describe('flow-builder', () => {
     )
     assert.equal(botWithHint.currentOpen?.kind, 'task')
     assert.equal(botWithHint.currentOpen?.itemNumber, 402)
+  })
+
+  test('does not resurrect deleted/cancelled automation reminders from stale wait.text', () => {
+    const now = new Date(2026, 11, 27, 22, 6, 0).getTime()
+    const waitAt = new Date(2026, 11, 27, 21, 14, 0).getTime()
+    const endedAt = new Date(2026, 11, 27, 22, 0, 0).getTime()
+
+    const cancelledItem = {
+      number: 218,
+      title: '跟进渡单缺货订单补推',
+      status: 'waiting',
+      owner: { name: '个人助理Bot' },
+      wait: {
+        text: '已设一次性复查提醒（明天 2026-12-28 09:30，在当前对话运行并把结果回写到本卡片）',
+        at: waitAt
+      },
+      links: [
+        { kind: 'automation', ref: '341cdaa9-7ee8-44a3-878f-e97fe66c88c2', name: null, active: false }
+      ],
+      events: [
+        { id: 'e1', kind: 'made', at: waitAt - 60_000, data: { status: 'planned' } },
+        { id: 'e2', kind: 'status', at: waitAt - 30_000, data: { from: 'planned', to: 'needs_you' } },
+        { id: 'e3', kind: 'status', at: waitAt, data: { from: 'in_progress', to: 'waiting' } },
+        {
+          id: 'e4',
+          kind: 'wait_ended',
+          at: endedAt,
+          data: {
+            id: '341cdaa9-7ee8-44a3-878f-e97fe66c88c2',
+            ending: { kind: 'cancelled', at: endedAt - 6 }
+          }
+        }
+      ],
+      lastActivityAt: waitAt
+    }
+
+    // 1. Deleted/cancelled automation link + wait_ended event
+    assert.equal(extractScheduledWaitInfo(cancelledItem, now), null)
+    assert.deepEqual(extractEndedScheduledWaitInfo(cancelledItem), { kind: 'cancelled', at: endedAt })
+
+    // 2. Inactive automation link without events loaded (list summary fallback)
+    const summaryOnly = {
+      ...cancelledItem,
+      events: undefined
+    }
+    assert.equal(extractScheduledWaitInfo(summaryOnly, now), null)
+    assert.deepEqual(extractEndedScheduledWaitInfo(summaryOnly), { kind: 'ended' })
+
+    // 3. New reminder written after an older ended wait is still respected
+    const restarted = {
+      ...cancelledItem,
+      wait: {
+        text: '已重新设置提醒 2026-12-29 10:00 自动唤醒复查',
+        at: endedAt + 60_000
+      }
+    }
+    assert.deepEqual(extractScheduledWaitInfo(restarted, now), {
+      shortDate: '12-29',
+      dateTime: '12-29 10:00'
+    })
+    assert.equal(extractEndedScheduledWaitInfo(restarted), null)
+
+    // 4. Snapshot card displays cancelled state cleanly instead of stale 12-28 wake time
+    const snap = buildMissionControlSnapshot({
+      now,
+      workspaces: [{ id: 'folder:assistant', kind: 'folder', name: '个人助理Bot' }],
+      projects: [],
+      automations: [],
+      activeContext: null,
+      l2Cli: {
+        ok: true,
+        latencyMs: 100,
+        bots: [{ id: 'b1', name: '个人助理Bot', agent: 'antigravity', paused: false }],
+        items: [cancelledItem],
+        chatsByBot: { 个人助理Bot: [] }
+      },
+      obsidian: null,
+      preferences: PREFS,
+      lastL2SuccessAt: now
+    })
+    const card = snap.tasks.find((t) => t.itemNumber === 218)!
+    assert.equal(card.replyState, 'waiting_ai')
+    assert.equal(card.replyLabel, '定时已取消')
+    assert.equal(card.currentStageLabel, '3/4 定时已取消')
+    assert.equal(card.activitySummary, '定时任务已取消，待确认后续处理')
+    assert.equal(card.responseNeed, 'optional')
+    assert.deepEqual(
+      card.stages.map((s) => s.short),
+      ['立项', '评审', '已取消', '闭环']
+    )
+    assert.equal(card.stages[2].status, 'pending')
+    assert.equal(card.stages[2].time, '6m 前')
+
+    // 5. Summary-only card (without events) displays 定时已结束 instead of stale 12-28
+    const summarySnap = buildMissionControlSnapshot({
+      now,
+      workspaces: [{ id: 'folder:assistant', kind: 'folder', name: '个人助理Bot' }],
+      projects: [],
+      automations: [],
+      activeContext: null,
+      l2Cli: {
+        ok: true,
+        latencyMs: 100,
+        bots: [{ id: 'b1', name: '个人助理Bot', agent: 'antigravity', paused: false }],
+        items: [summaryOnly],
+        chatsByBot: { 个人助理Bot: [] }
+      },
+      obsidian: null,
+      preferences: PREFS,
+      lastL2SuccessAt: now
+    })
+    const summaryCard = summarySnap.tasks.find((t) => t.itemNumber === 218)!
+    assert.equal(summaryCard.replyLabel, '定时已结束')
+    assert.equal(summaryCard.activitySummary, '定时唤醒已结束，待核实后续处理')
   })
 })

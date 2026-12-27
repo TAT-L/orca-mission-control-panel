@@ -1330,6 +1330,93 @@ export type ScheduledWaitInfo = {
   pastDue?: true
 }
 
+export type EndedScheduledWaitInfo = {
+  kind: 'cancelled' | 'ended'
+  at?: number
+}
+
+function inspectAutomationLinks(item: CliBotItem): {
+  hasAutomationLink: boolean
+  hasActiveLink: boolean
+  hasActiveWithoutWake: boolean
+} {
+  let hasAutomationLink = false
+  let hasActiveLink = false
+  let hasActiveWithoutWake = false
+  if (Array.isArray(item.links)) {
+    for (const link of item.links) {
+      if (!link || typeof link !== 'object') continue
+      const rec = link as { kind?: unknown; active?: unknown; wakesAt?: unknown }
+      if (String(rec.kind || '').toLowerCase() !== 'automation') continue
+      hasAutomationLink = true
+      if (rec.active !== false) {
+        hasActiveLink = true
+        if (!(typeof rec.wakesAt === 'number' && rec.wakesAt > 0)) {
+          hasActiveWithoutWake = true
+        }
+      }
+    }
+  }
+  return { hasAutomationLink, hasActiveLink, hasActiveWithoutWake }
+}
+
+function findWaitEndedState(item: CliBotItem): {
+  ended: EndedScheduledWaitInfo | null
+  hasOlderWaitEnded: boolean
+} {
+  if (!Array.isArray(item.events) || item.events.length === 0) {
+    return { ended: null, hasOlderWaitEnded: false }
+  }
+  let latestWaitStartAt =
+    typeof item.wait?.at === 'number' && Number.isFinite(item.wait.at) ? item.wait.at : 0
+  for (const evt of item.events) {
+    if (!evt || evt.kind !== 'status') continue
+    if (
+      String(evt.data?.to || '').toLowerCase() === 'waiting' &&
+      typeof evt.at === 'number' &&
+      Number.isFinite(evt.at) &&
+      evt.at > latestWaitStartAt
+    ) {
+      latestWaitStartAt = evt.at
+    }
+  }
+
+  let ended: EndedScheduledWaitInfo | null = null
+  let matchedAt = -Infinity
+  let hasOlderWaitEnded = false
+  for (const evt of item.events) {
+    if (!evt || evt.kind !== 'wait_ended') continue
+    const evtAt = typeof evt.at === 'number' && Number.isFinite(evt.at) ? evt.at : undefined
+    const endingRec = evt.data?.ending as { kind?: unknown; at?: unknown } | undefined
+    const endingAt =
+      typeof endingRec?.at === 'number' && Number.isFinite(endingRec.at) ? endingRec.at : undefined
+    const ts = evtAt ?? endingAt ?? 0
+    if (latestWaitStartAt > 0 && ts < latestWaitStartAt) {
+      hasOlderWaitEnded = true
+      continue
+    }
+    if (ts < matchedAt) continue
+    matchedAt = ts
+    const endingKind = String(endingRec?.kind || '').trim().toLowerCase()
+    ended = {
+      kind: isCanceledStatus(endingKind) ? 'cancelled' : 'ended',
+      ...(evtAt || endingAt ? { at: evtAt ?? endingAt } : {})
+    }
+  }
+  return { ended, hasOlderWaitEnded }
+}
+
+export function extractEndedScheduledWaitInfo(item: CliBotItem): EndedScheduledWaitInfo | null {
+  const { hasAutomationLink, hasActiveLink } = inspectAutomationLinks(item)
+  if (hasActiveLink) return null
+  const { ended, hasOlderWaitEnded } = findWaitEndedState(item)
+  if (ended) return ended
+  if (hasAutomationLink && !hasOlderWaitEnded) {
+    return { kind: 'ended' }
+  }
+  return null
+}
+
 export function extractScheduledWaitInfo(item: CliBotItem, now = Date.now()): ScheduledWaitInfo | null {
   let upcoming = Infinity
   let previous = -Infinity
@@ -1370,6 +1457,14 @@ export function extractScheduledWaitInfo(item: CliBotItem, now = Date.now()): Sc
     if (selected) return selected
   }
 
+  // If the linked automation was deleted/cancelled/ended (or a wait_ended event closed
+  // the current wait), do not resurrect the stale reminder text from item.wait.text.
+  const { hasAutomationLink, hasActiveLink, hasActiveWithoutWake } = inspectAutomationLinks(item)
+  const { ended, hasOlderWaitEnded } = findWaitEndedState(item)
+  if (ended) return null
+  if (hasAutomationLink && !hasActiveLink && !hasOlderWaitEnded) return null
+  if (hasAutomationLink && hasActiveLink && !hasActiveWithoutWake) return null
+
   const waitText = (item.wait?.text || '').trim()
   if (!waitText || !/(?:提醒|唤醒|定时|终验|核对|核验|实跑|automation:|到点)/i.test(waitText)) {
     return null
@@ -1405,6 +1500,12 @@ export function extractScheduledWaitInfo(item: CliBotItem, now = Date.now()): Sc
 function scheduledActivity(wait: ScheduledWaitInfo): string {
   if (wait.pastDue) return `${wait.dateTime} 计划时间已过，待核实`
   return wait.dateTime ? `等待 ${wait.dateTime} 定时唤醒` : '等待定时提醒自动唤醒'
+}
+
+function endedScheduledActivity(ended: EndedScheduledWaitInfo): string {
+  return ended.kind === 'cancelled'
+    ? '定时任务已取消，待确认后续处理'
+    : '定时唤醒已结束，待核实后续处理'
 }
 
 function resolveEffectiveLiveState(
@@ -1489,6 +1590,8 @@ export function deriveStagesFromItem(
       })
     : false
   const scheduledWait = rawStatus === 'waiting' ? extractScheduledWaitInfo(item, now) : null
+  const endedScheduledWait =
+    rawStatus === 'waiting' && !scheduledWait ? extractEndedScheduledWaitInfo(item) : null
   const mentionedWaitBot =
     rawStatus === 'waiting'
       ? detectMentionedBot(item.wait?.text, knownBotNames) || activeDownstreamFold?.botName || null
@@ -1505,6 +1608,7 @@ export function deriveStagesFromItem(
     foldedItems.length > 0 ||
     hasCompletedReviewDispatch ||
     Boolean(scheduledWait) ||
+    Boolean(endedScheduledWait) ||
     Boolean(mentionedWaitBot && mentionedWaitBot !== ownerBot)
 
   if (useMultiStage) {
@@ -1736,25 +1840,50 @@ export function deriveStagesFromItem(
         waitStatus = 'running'
         waitLayer = 'L1'
         hasL1Overlay = true
+      } else if (waitBot === ownerBot && endedScheduledWait) {
+        waitStatus = 'pending'
       }
 
       primaryTarget = waitTarget
       primaryMethod =
         waitBot === ownerBot ? baseMethod : matchedWaitChat?.id ? 'bot.chats.open' : 'workspace.open'
 
-      const waitShort = waitBot !== ownerBot ? shortBotLabel(waitBot) : scheduledWait ? '定时' : '等待'
+      const waitShort =
+        waitBot !== ownerBot
+          ? shortBotLabel(waitBot)
+          : scheduledWait
+            ? '定时'
+            : endedScheduledWait
+              ? endedScheduledWait.kind === 'cancelled'
+                ? '已取消'
+                : '已结束'
+              : '等待'
       const waitFull =
         waitBot !== ownerBot
           ? `${waitBot} 协办推进`
           : scheduledWait
             ? scheduledActivity(scheduledWait)
-            : '等待阶段回传'
+            : endedScheduledWait
+              ? endedScheduledWait.kind === 'cancelled'
+                ? '定时任务已取消'
+                : '定时唤醒已结束'
+              : '等待阶段回传'
       const waitStageNote =
         waitBot !== ownerBot
           ? `已交接 ${waitBot} 协办推进`
           : scheduledWait
             ? scheduledActivity(scheduledWait)
-            : '等待协办回传结果'
+            : endedScheduledWait
+              ? endedScheduledActivity(endedScheduledWait)
+              : '等待协办回传结果'
+
+      const waitTimeLabel =
+        waitL1 === 'working'
+          ? '运行中'
+          : formatRelativeTime(
+              (waitBot === ownerBot ? endedScheduledWait?.at : undefined) ?? item.wait?.at ?? item.lastActivityAt,
+              now
+            )
 
       const last = stages[stages.length - 1]
       if (
@@ -1766,7 +1895,7 @@ export function deriveStagesFromItem(
         last.full = waitFull
         last.status = waitStatus
         last.layer = waitLayer
-        last.time = waitL1 === 'working' ? '运行中' : formatRelativeTime(item.wait?.at ?? item.lastActivityAt, now)
+        last.time = waitTimeLabel
         last.note = waitStageNote
         last.target = waitTarget
         last.preferredMethod = primaryMethod
@@ -1778,7 +1907,7 @@ export function deriveStagesFromItem(
           bot: waitBot,
           status: waitStatus,
           ref: waitL1 === 'working' ? 'L1 working' : `item:${item.number}`,
-          time: waitL1 === 'working' ? '运行中' : formatRelativeTime(item.wait?.at ?? item.lastActivityAt, now),
+          time: waitTimeLabel,
           layer: waitLayer,
           note: waitStageNote,
           target: waitTarget,
@@ -3030,6 +3159,8 @@ export function buildMissionControlSnapshot(inputs: SnapshotInputs): MissionCont
           replyState = 'waiting_ai'
           const isHandedOff = derived.ownerLabel !== derived.sourceOwner
           const scheduledWait = !isHandedOff ? extractScheduledWaitInfo(item, now) : null
+          const endedScheduledWait =
+            !isHandedOff && !scheduledWait ? extractEndedScheduledWaitInfo(item) : null
           if (isHandedOff) {
             replyLabel = `${shortBotLabel(derived.ownerLabel)}协办中`
             currentStageLabel = `${stepNum}/${stages.length} 协办中`
@@ -3043,6 +3174,18 @@ export function buildMissionControlSnapshot(inputs: SnapshotInputs): MissionCont
             activitySummary = scheduledActivity(scheduledWait)
             responseNeed = scheduledWait.pastDue ? 'optional' : 'none'
             responseLabel = scheduledWait.pastDue ? '可核实定时唤醒结果' : '无需响应 · 到点自动唤醒核验'
+          } else if (endedScheduledWait) {
+            const stageTitle = endedScheduledWait.kind === 'cancelled' ? '定时已取消' : '定时已结束'
+            const pendingIdx = stages.findIndex((s) => s.status !== 'done')
+            const waitStepNum = pendingIdx >= 0 ? pendingIdx + 1 : stepNum
+            replyLabel = stageTitle
+            currentStageLabel = `${waitStepNum}/${stages.length} ${stageTitle}`
+            activitySummary = endedScheduledActivity(endedScheduledWait)
+            responseNeed = 'optional'
+            responseLabel =
+              endedScheduledWait.kind === 'cancelled'
+                ? '定时任务已取消 · 可确认后续或闭环'
+                : '定时唤醒已结束 · 可核实后续或闭环'
           } else {
             replyLabel = '等待回传'
             currentStageLabel = `${stepNum}/${stages.length} 等待中`
