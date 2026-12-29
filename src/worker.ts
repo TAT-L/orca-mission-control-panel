@@ -564,7 +564,8 @@ export function createWorkerActivation(deps: WorkerDeps = {}) {
               },
               focusTerminal: async (id) => orca.host.call('terminal.focus', { terminalId: id }),
               activateWorktree: async (id) => cliRunner.activateWorktree(id),
-              switchSessionTerminal: async (handle) => cliRunner.switchSessionTerminal(handle)
+              switchSessionTerminal: async (handle) => cliRunner.switchSessionTerminal(handle),
+              revealAgentSession: async (id) => cliRunner.revealAgentSession(id)
             }
           )
           if (result.ok) {

@@ -45,6 +45,7 @@ export type ProjectChatOpenHost = {
   focusTerminal(terminalId: string): Promise<{ focused: boolean }>
   activateWorktree(worktreeId: string): Promise<unknown>
   switchSessionTerminal(sessionHandle: string): Promise<unknown>
+  revealAgentSession?(sessionId: string): Promise<unknown>
 }
 
 export type ProjectChatOpenInput = {
@@ -213,12 +214,32 @@ function sessionHandleFor(input: ProjectChatOpenInput): string {
   return ''
 }
 
+function bareAgentSessionId(input: ProjectChatOpenInput): string {
+  const raw = cleanId(input.sessionId) || cleanId(input.terminalId).replace(/^orca_session_id:/, '')
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw) ? raw : ''
+}
+
+function revealFocused(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return true
+  const record = value as { focused?: unknown; result?: { focused?: unknown } }
+  if (typeof record.focused === 'boolean') return record.focused
+  if (typeof record.result?.focused === 'boolean') return record.result.focused
+  return true
+}
+
+function revealSucceeded(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false
+  const record = value as { ok?: unknown; sessionId?: unknown; result?: { ok?: unknown; sessionId?: unknown } }
+  if (record.ok === true && typeof record.sessionId === 'string') return true
+  return record.ok === true && record.result?.ok === true && typeof record.result.sessionId === 'string'
+}
+
 /**
  * Open a project-worktree owner conversation.
  * Never calls `navigate.jump` or `orca bot chats open`.
- * Uses only public Host APIs (`workspace.open` + `terminal.focus`) and public
- * `orca` CLI commands (`orca worktree activate` + `orca terminal switch`).
- * Structured non-PTY project chats fall back cleanly to opening their worktree.
+ * Prefers L1 workspace.open + terminal.focus. Structured project chats have no
+ * PTY, so `terminal switch` cannot address them. When revealAgentSession is
+ * provided, falls through to `agentSession.reveal` to open the exact chat tab.
  */
 export async function openProjectWorktreeChat(
   input: ProjectChatOpenInput,
@@ -293,6 +314,34 @@ export async function openProjectWorktreeChat(
       activate,
       switched,
       ...(l1Opened ? {} : { fallbackReason: 'L1 终端列表无此结构化对话，已改走 worktree activate + terminal switch' })
+    }
+  }
+
+  const bareSession = bareAgentSessionId(input || {})
+  if (host.revealAgentSession && bareSession) {
+    try {
+      const revealed = await host.revealAgentSession(bareSession)
+      if (revealSucceeded(revealed)) {
+        const focused = revealFocused(revealed)
+        return {
+          ok: true,
+          method: 'agentSession.reveal',
+          ...(workspaceId ? { workspaceId } : {}),
+          ...(worktreeId ? { worktreeId } : {}),
+          sessionId: bareSession,
+          terminalId: sessionHandle,
+          focused,
+          activate,
+          switched,
+          revealed,
+          fallbackReason: focused
+            ? '项目对话是结构化聊天标签，已切换并聚焦到目标对话'
+            : '已重新打开项目对话标签，但未确认桌面端已切换到该标签'
+        }
+      }
+      errors.push('agentSession.reveal 未打开该对话')
+    } catch (error) {
+      errors.push(errorText(error) || 'agentSession.reveal 失败')
     }
   }
 

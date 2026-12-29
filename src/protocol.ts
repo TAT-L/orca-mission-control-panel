@@ -269,7 +269,7 @@ export type JumpResult = {
 
 export type ProjectChatOpenResult = {
   ok: boolean
-  method: 'terminal.focus' | 'workspace.open' | 'worktree.activate' | 'none'
+  method: 'terminal.focus' | 'workspace.open' | 'worktree.activate' | 'agentSession.reveal' | 'none'
   workspaceId?: string
   worktreeId?: string
   sessionId?: string
@@ -277,6 +277,7 @@ export type ProjectChatOpenResult = {
   focused?: boolean
   activate?: unknown
   switched?: unknown
+  revealed?: unknown
   fallbackReason?: string
   error?: string
 }

@@ -352,6 +352,64 @@ describe('navigation', () => {
     assert.equal(wsFallback.ok, true)
     assert.equal(wsFallback.method, 'workspace.open')
     assert.equal(wsFallback.focused, false)
+
+    calls.length = 0
+    const chatHost: ProjectChatOpenHost = {
+      ...host([]),
+      switchSessionTerminal: async (handle) => {
+        calls.push(`switch:${handle}`)
+        throw new Error('terminal_unsupported_for_agent_session')
+      },
+      revealAgentSession: async (id) => {
+        calls.push(`reveal:${id}`)
+        return {
+          ok: true,
+          sessionId: id,
+          workspaceId: 'repo::/tmp/runner',
+          agent: 'codex',
+          readable: true
+        }
+      }
+    }
+    const revealed = await openProjectWorktreeChat(
+      {
+        workspaceId: 'wt:setup',
+        worktreeId: 'repo::/tmp/runner',
+        sessionId: '7c641ca3-23a7-4ff9-89d3-9b545d033832'
+      },
+      chatHost
+    )
+    assert.equal(revealed.ok, true)
+    assert.equal(revealed.method, 'agentSession.reveal')
+    assert.equal(revealed.focused, true)
+    assert.equal(revealed.sessionId, '7c641ca3-23a7-4ff9-89d3-9b545d033832')
+    assert.equal(calls.includes('reveal:7c641ca3-23a7-4ff9-89d3-9b545d033832'), true)
+    assert.equal(JSON.stringify(revealed).includes('navigate.jump'), false)
+
+    const unfocusedHost: ProjectChatOpenHost = {
+      ...host([]),
+      switchSessionTerminal: async () => {
+        throw new Error('terminal_unsupported_for_agent_session')
+      },
+      revealAgentSession: async (id) => ({
+        ok: true,
+        sessionId: id,
+        workspaceId: 'repo::/tmp/runner',
+        agent: 'codex',
+        focused: false
+      })
+    }
+    const unfocused = await openProjectWorktreeChat(
+      {
+        workspaceId: 'wt:setup',
+        worktreeId: 'repo::/tmp/runner',
+        sessionId: '7c641ca3-23a7-4ff9-89d3-9b545d033832'
+      },
+      unfocusedHost
+    )
+    assert.equal(unfocused.ok, true)
+    assert.equal(unfocused.method, 'agentSession.reveal')
+    assert.equal(unfocused.focused, false)
   })
 
   test('buildJumpFallbackHint quotes and sanitizes both chatId and botName safely (P2-1)', () => {

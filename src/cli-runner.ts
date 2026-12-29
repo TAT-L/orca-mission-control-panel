@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
-import { accessSync, constants as fsConstants } from 'node:fs'
+import { accessSync, constants as fsConstants, realpathSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import type { ProjectWorktreeRecord } from './project-chats'
 import type { ActiveViewFocus } from './protocol'
@@ -133,6 +134,7 @@ const ALLOWED_READ_ONLY_PREFIXES: readonly (readonly string[])[] = [
 const CHAT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9:_-]{0,159}$/
 const SESSION_TERMINAL_HANDLE = /^orca_session_id:[A-Za-z0-9][A-Za-z0-9-]{7,80}$/
 const AGENT_SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const REVEAL_AGENT_SESSION_SCRIPT = fileURLToPath(new URL('./reveal-agent-session.cjs', import.meta.url))
 
 export function isValidBotName(botName: unknown): botName is string {
   if (typeof botName !== 'string') return false
@@ -183,6 +185,21 @@ export function normalizeChatTitleInput(value: unknown): string {
     .trim()
   if (!cleaned) return ''
   return cleaned.length > 80 ? cleaned.slice(0, 80).trim() : cleaned
+}
+
+export function resolveOrcaElectronBinary(binaryPath: string): string {
+  let resolved = binaryPath
+  try {
+    resolved = realpathSync(binaryPath)
+  } catch {
+    // Keep the given path when it is not on disk yet (tests).
+  }
+  const marker = '.app/Contents/'
+  const idx = resolved.indexOf(marker)
+  if (idx >= 0) {
+    return `${resolved.slice(0, idx)}.app/Contents/MacOS/Orca`
+  }
+  return '/Applications/Orca.app/Contents/MacOS/Orca'
 }
 
 export function isAllowedReadOnlyArgs(args: readonly string[]): boolean {
@@ -484,6 +501,25 @@ export class OrcaCliReadOnlyRunner {
       throw new Error('对话名称不能为空')
     }
     return this.runJson(['chat', 'rename', '--session', bare, '--name', safeName, '--json'])
+  }
+
+  /**
+   * Focus a structured project chat tab. `terminal switch` rejects these ids
+   * (`terminal_unsupported_for_agent_session`). Restored locally for project-chat
+   * tab switching through Orca's own local runtime client.
+   */
+  async revealAgentSession(sessionId: string): Promise<unknown> {
+    const bare = sessionId.trim().replace(/^orca_session_id:/, '')
+    if (!isValidAgentSessionId(bare)) {
+      throw new Error('Invalid agent session id')
+    }
+    const electron = resolveOrcaElectronBinary(this.binaryPath)
+    const { stdout } = await this.execImpl(electron, [REVEAL_AGENT_SESSION_SCRIPT, bare], {
+      env: { ...this.cleanEnv, ELECTRON_RUN_AS_NODE: '1' },
+      timeout: Math.max(this.timeoutMs, 15000),
+      maxBuffer: 1024 * 1024
+    })
+    return parseCliJsonEnvelope(stdout)
   }
 
   async openBotChat(chatId: string, botName: string): Promise<CliOpenChatResult> {
