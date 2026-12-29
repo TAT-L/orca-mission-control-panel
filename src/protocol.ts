@@ -305,6 +305,55 @@ export type ProjectChatGenerateTitleResult = {
   error?: string
 }
 
+export type TodoPriority = 'high' | 'medium' | 'low'
+
+export type TodoSubtask = {
+  id: string
+  title: string
+  done: boolean
+}
+
+export type TodoItem = {
+  id: string
+  title: string
+  completed: boolean
+  priority: TodoPriority
+  dueDate: string | null
+  project: string
+  note: string
+  subtasks: TodoSubtask[]
+  createdAt: number
+  updatedAt: number
+  completedAt: number | null
+}
+
+export type TodoCreateInput = {
+  title: string
+  priority?: TodoPriority
+  dueDate?: string | null
+  project?: string
+  note?: string
+  subtasks?: { id?: string; title: string; done?: boolean }[]
+}
+
+export type TodoUpdateInput = {
+  id: string
+  title?: string
+  priority?: TodoPriority
+  dueDate?: string | null
+  project?: string
+  note?: string
+  completed?: boolean
+  subtasks?: { id?: string; title: string; done?: boolean }[]
+}
+
+export type TodoMutationResult = {
+  ok: boolean
+  todo?: TodoItem | null
+  todos: TodoItem[]
+  error?: string
+}
+
 declare module 'orca' {
   interface PluginRequests {
     'snapshot.get': {
@@ -349,9 +398,30 @@ declare module 'orca' {
       input: { botName: string }
       output: { ok: boolean; botName: string; chats: RadarChat[]; error?: string }
     }
+    'todo.list': {
+      input: Record<string, never> | undefined
+      output: { ok: boolean; todos: TodoItem[] }
+    }
+    'todo.create': {
+      input: TodoCreateInput
+      output: TodoMutationResult
+    }
+    'todo.update': {
+      input: TodoUpdateInput
+      output: TodoMutationResult
+    }
+    'todo.delete': {
+      input: { id: string }
+      output: { ok: boolean; deleted?: TodoItem | null; todos: TodoItem[]; error?: string }
+    }
+    'todo.restore': {
+      input: { todo: TodoItem }
+      output: TodoMutationResult
+    }
   }
 
   interface PluginPanelEvents {
     'snapshot.updated': MissionControlSnapshot
+    'todos.updated': TodoItem[]
   }
 }

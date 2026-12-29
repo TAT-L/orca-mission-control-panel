@@ -22,7 +22,16 @@
   const refreshBtnEl = document.getElementById('refreshBtn')
   const retryL2BtnEl = document.getElementById('retryL2Btn')
   const navCountTasksEl = document.getElementById('navCountTasks')
+  const navCountTodosEl = document.getElementById('navCountTodos')
   const navCountWsEl = document.getElementById('navCountWs')
+  const todoComposerEl = document.getElementById('todoComposer')
+  const todoAddInputEl = document.getElementById('todoAddInput')
+  const todoAddMetaBtnEl = document.getElementById('todoAddMetaBtn')
+  const todoAddBtnEl = document.getElementById('todoAddBtn')
+  const todoAddMetaEl = document.getElementById('todoAddMeta')
+  const todoAddDateEl = document.getElementById('todoAddDate')
+  const todoAddProjectSelectEl = document.getElementById('todoAddProjectSelect')
+  const todoAddProjectCustomEl = document.getElementById('todoAddProjectCustom')
   const panoOverlayEl = document.getElementById('panoOverlay')
   const panoCanvasEl = document.getElementById('panoCanvas')
   const panoFootEl = document.getElementById('panoFoot')
@@ -30,11 +39,12 @@
   const panoSubEl = document.getElementById('panoSub')
   const toastEl = document.getElementById('mcToast')
   const toastMsgEl = document.getElementById('mcToastMsg')
+  const toastActionEl = document.getElementById('mcToastAction')
 
   const state = {
     snapshot: null,
     loading: false,
-    activeTab: 'tasks', // tasks | workspaces
+    activeTab: 'tasks', // tasks | todos | workspaces
     taskFilter: 'all', // all | TaskReplyState
     taskGroupBy: 'status', // status | project
     userOverrodeGroupBy: false,
@@ -42,8 +52,8 @@
     searchOpen: false,
     searchQuery: '',
     imeComposing: false,
-    searchByTab: { tasks: '', workspaces: '' },
-    collapsedSections: new Set(['status:completed']),
+    searchByTab: { tasks: '', todos: '', workspaces: '' },
+    collapsedSections: new Set(['status:completed', 'todo:done']),
     expandedReplies: false,
     autoCollapsed: true,
     wsFilter: 'all', // all | working | unread | trees
@@ -51,6 +61,21 @@
     expandedTreeIds: new Set(),
     loadingBotChats: new Set(),
     projectOpenRegistry: new Map(),
+    todos: [],
+    todosLoaded: false,
+    todoFilter: 'open', // open | today | overdue | high | done
+    todoGroupBy: 'date', // date | project
+    todoProjectFilter: 'all', // all | __inbox__ | <projectName>
+    todoComposerMetaOpen: false,
+    todoComposePriority: 'medium',
+    todoComposeDueDate: '',
+    todoComposeProject: '',
+    todoComposeCustomMode: false,
+    todoComposeComposing: false,
+    todoExpandedId: null,
+    todoDraft: null, // { id, title, priority, dueDate, project, customProjectMode, note }
+    todoSubtaskInput: '',
+    todoSaving: false,
     panoOpen: false,
     panoFilter: 'all',
     panoZoom: 100,
@@ -59,6 +84,7 @@
     editingProjectTitle: '',
     editingProjectMode: '', // '' | 'generating' | 'saving'
     toastTimer: null,
+    toastAction: null,
     jumpRegistry: new Map()
   }
 
@@ -80,13 +106,471 @@
       .replace(/'/g, '&#39;')
   }
 
-  function showToast(msg) {
+  function showToast(msg, actionOpts) {
     toastMsgEl.textContent = msg
+    if (actionOpts && actionOpts.label && typeof actionOpts.onClick === 'function') {
+      state.toastAction = actionOpts.onClick
+      toastActionEl.textContent = actionOpts.label
+      toastActionEl.hidden = false
+    } else {
+      state.toastAction = null
+      toastActionEl.hidden = true
+      toastActionEl.textContent = ''
+    }
     toastEl.classList.add('visible')
     if (state.toastTimer) clearTimeout(state.toastTimer)
+    const duration = actionOpts && typeof actionOpts.duration === 'number' ? actionOpts.duration : 3200
     state.toastTimer = setTimeout(() => {
       toastEl.classList.remove('visible')
-    }, 3200)
+      state.toastAction = null
+      toastActionEl.hidden = true
+    }, duration)
+  }
+
+  toastActionEl.addEventListener('click', () => {
+    const fn = state.toastAction
+    state.toastAction = null
+    toastActionEl.hidden = true
+    toastEl.classList.remove('visible')
+    if (state.toastTimer) clearTimeout(state.toastTimer)
+    if (typeof fn === 'function') void fn()
+  })
+
+  // ===== LOCAL TODO HELPERS (Todoist-style, zero external account) =====
+  const TODO_NEW_PROJECT_VALUE = '__new_project__'
+  const TODO_INBOX_KEY = '__inbox__'
+  const TODO_PRIORITY_RANK = { high: 0, medium: 1, low: 2 }
+
+  function formatLocalIsoDate(offsetDays) {
+    const d = new Date()
+    if (offsetDays) d.setDate(d.getDate() + offsetDays)
+    const y = d.getFullYear()
+    const m = String(d.getMonth() + 1).padStart(2, '0')
+    const day = String(d.getDate()).padStart(2, '0')
+    return `${y}-${m}-${day}`
+  }
+
+  function getTodoDueInfo(dueDate, completed) {
+    if (!dueDate) return { bucket: 'none', label: '', cls: '' }
+    const today = formatLocalIsoDate(0)
+    const tomorrow = formatLocalIsoDate(1)
+    const short = dueDate.slice(5)
+    if (completed) return { bucket: 'done', label: short, cls: 'due-upcoming' }
+    if (dueDate < today) return { bucket: 'overdue', label: `逾期 · ${short}`, cls: 'due-overdue' }
+    if (dueDate === today) return { bucket: 'today', label: '今天', cls: 'due-today' }
+    if (dueDate === tomorrow) return { bucket: 'upcoming', label: '明天', cls: 'due-tomorrow' }
+    return { bucket: 'upcoming', label: short, cls: 'due-upcoming' }
+  }
+
+  function sortTodoList(list) {
+    return list.slice().sort((a, b) => {
+      if (Boolean(a.completed) !== Boolean(b.completed)) return a.completed ? 1 : -1
+      if (a.completed) return (b.completedAt || b.updatedAt || 0) - (a.completedAt || a.updatedAt || 0)
+      const ad = a.dueDate || '9999-99-99'
+      const bd = b.dueDate || '9999-99-99'
+      if (ad !== bd) return ad < bd ? -1 : 1
+      const pd = (TODO_PRIORITY_RANK[a.priority] ?? 1) - (TODO_PRIORITY_RANK[b.priority] ?? 1)
+      if (pd !== 0) return pd
+      return (b.updatedAt || 0) - (a.updatedAt || 0)
+    })
+  }
+
+  function collectTodoProjects() {
+    const names = new Set()
+    const snap = state.snapshot
+    if (snap && Array.isArray(snap.tasks)) {
+      snap.tasks.forEach((t) => {
+        if (t && t.categoryKind === 'project' && t.project && t.project !== '独立提问' && t.project !== '通用任务') {
+          names.add(String(t.project).trim())
+        }
+      })
+    }
+    if (snap && Array.isArray(snap.groupsAndTrees)) {
+      snap.groupsAndTrees.forEach((tr) => {
+        const n = tr && tr.name ? String(tr.name).trim() : ''
+        if (n) names.add(n)
+      })
+    }
+    state.todos.forEach((t) => {
+      if (t && t.project) names.add(String(t.project).trim())
+    })
+    return Array.from(names).filter(Boolean).sort((a, b) => a.localeCompare(b, 'zh-CN'))
+  }
+
+  function syncComposerProjectOptions() {
+    if (!todoAddProjectSelectEl) return
+    const projects = collectTodoProjects()
+    const curVal = state.todoComposeCustomMode ? TODO_NEW_PROJECT_VALUE : (state.todoComposeProject || '')
+    const opts = [`<option value="">收件箱（未分类）</option>`]
+    projects.forEach((p) => {
+      opts.push(`<option value="${esc(p)}">${esc(p)}</option>`)
+    })
+    opts.push(`<option value="${TODO_NEW_PROJECT_VALUE}">+ 新建分类…</option>`)
+    todoAddProjectSelectEl.innerHTML = opts.join('')
+    if (curVal && curVal !== TODO_NEW_PROJECT_VALUE && !projects.includes(curVal)) {
+      todoAddProjectSelectEl.innerHTML =
+        `<option value="">收件箱（未分类）</option>` +
+        `<option value="${esc(curVal)}">${esc(curVal)}</option>` +
+        projects.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join('') +
+        `<option value="${TODO_NEW_PROJECT_VALUE}">+ 新建分类…</option>`
+    }
+    todoAddProjectSelectEl.value = curVal
+    todoAddProjectCustomEl.hidden = !state.todoComposeCustomMode
+  }
+
+  function syncComposerMetaUI() {
+    if (!todoComposerEl) return
+    const show = state.activeTab === 'todos'
+    todoComposerEl.style.display = show ? 'flex' : 'none'
+    if (!show) return
+    todoAddMetaEl.hidden = !state.todoComposerMetaOpen
+    todoAddMetaBtnEl.setAttribute('aria-expanded', String(state.todoComposerMetaOpen))
+    const hasMeta =
+      state.todoComposePriority !== 'medium' ||
+      Boolean(state.todoComposeDueDate) ||
+      Boolean(state.todoComposeProject) ||
+      state.todoComposeCustomMode
+    todoAddMetaBtnEl.classList.toggle('has-meta', hasMeta)
+    todoComposerEl.querySelectorAll('[data-compose-prio]').forEach((btn) => {
+      const active = btn.dataset.composePrio === state.todoComposePriority
+      btn.classList.toggle('active', active)
+      btn.setAttribute('aria-pressed', String(active))
+    })
+    const today = formatLocalIsoDate(0)
+    const tomorrow = formatLocalIsoDate(1)
+    todoComposerEl.querySelectorAll('[data-compose-date]').forEach((btn) => {
+      const kind = btn.dataset.composeDate
+      const active =
+        (kind === 'today' && state.todoComposeDueDate === today) ||
+        (kind === 'tomorrow' && state.todoComposeDueDate === tomorrow)
+      btn.classList.toggle('active', active)
+      btn.setAttribute('aria-pressed', String(active))
+    })
+    if (todoAddDateEl.value !== state.todoComposeDueDate) {
+      todoAddDateEl.value = state.todoComposeDueDate
+    }
+    syncComposerProjectOptions()
+  }
+
+  function isTodoEditorFocused() {
+    const active = document.activeElement
+    if (!active || !sbContentEl.contains(active)) return false
+    const tag = active.tagName
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+  }
+
+  function applyTodos(list, options) {
+    if (!Array.isArray(list)) return
+    state.todos = sortTodoList(list)
+    state.todosLoaded = true
+    if (state.todoExpandedId && !state.todos.some((t) => t.id === state.todoExpandedId)) {
+      state.todoExpandedId = null
+      state.todoDraft = null
+      state.todoSubtaskInput = ''
+    }
+    if (options && options.skipContentIfEditing && isTodoEditorFocused() && state.activeTab === 'todos') {
+      const openCount = state.todos.filter((t) => !t.completed).length
+      if (navCountTodosEl) navCountTodosEl.textContent = String(openCount)
+      return
+    }
+    if (state.snapshot) render()
+    else {
+      const openCount = state.todos.filter((t) => !t.completed).length
+      if (navCountTodosEl) navCountTodosEl.textContent = String(openCount)
+      if (state.activeTab === 'todos') {
+        syncComposerMetaUI()
+        renderContentOnly()
+      }
+    }
+  }
+
+  async function requestTodos() {
+    if (!hasOrcaBridge()) {
+      state.todosLoaded = true
+      return
+    }
+    try {
+      const res = await window.orca.plugin.request('todo.list', {})
+      if (res && res.ok && Array.isArray(res.todos)) {
+        applyTodos(res.todos, { skipContentIfEditing: true })
+      }
+    } catch {
+      // Keep existing local state gracefully
+    }
+  }
+
+  function makeLocalId(prefix) {
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+  }
+
+  async function createTodoFromComposer() {
+    const title = String(todoAddInputEl.value || '').replace(/\s+/g, ' ').trim()
+    if (!title) {
+      todoAddInputEl.focus()
+      return
+    }
+    const project = state.todoComposeCustomMode
+      ? String(todoAddProjectCustomEl.value || '').replace(/\s+/g, ' ').trim().slice(0, 64)
+      : state.todoComposeProject
+    const payload = {
+      title,
+      priority: state.todoComposePriority,
+      dueDate: state.todoComposeDueDate || null,
+      project: project || '',
+      note: '',
+      subtasks: []
+    }
+    if (!hasOrcaBridge()) {
+      const now = Date.now()
+      const item = {
+        id: makeLocalId('todo'),
+        title: payload.title,
+        completed: false,
+        priority: payload.priority,
+        dueDate: payload.dueDate,
+        project: payload.project,
+        note: '',
+        subtasks: [],
+        createdAt: now,
+        updatedAt: now,
+        completedAt: null
+      }
+      todoAddInputEl.value = ''
+      todoAddProjectCustomEl.value = ''
+      if (state.todoComposeCustomMode && payload.project) {
+        state.todoComposeProject = payload.project
+        state.todoComposeCustomMode = false
+      }
+      applyTodos([item, ...state.todos])
+      showToast('已添加待办（预览模式）')
+      return
+    }
+    todoAddBtnEl.disabled = true
+    try {
+      const res = await window.orca.plugin.request('todo.create', payload)
+      if (res && res.ok) {
+        todoAddInputEl.value = ''
+        if (state.todoComposeCustomMode && payload.project) {
+          state.todoComposeProject = payload.project
+          state.todoComposeCustomMode = false
+          todoAddProjectCustomEl.value = ''
+        }
+        applyTodos(res.todos)
+        showToast('已添加待办：' + title.slice(0, 24))
+        todoAddInputEl.focus()
+      } else {
+        showToast((res && res.error) || '创建待办失败')
+      }
+    } catch (err) {
+      showToast('创建待办失败：' + (err && err.message ? err.message : String(err)))
+    } finally {
+      todoAddBtnEl.disabled = false
+    }
+  }
+
+  async function mutateTodoUpdate(payload, opts) {
+    if (!payload || !payload.id) return false
+    if (!hasOrcaBridge()) {
+      const now = Date.now()
+      const next = state.todos.map((t) => {
+        if (t.id !== payload.id) return t
+        const completed = payload.completed !== undefined ? Boolean(payload.completed) : t.completed
+        return {
+          ...t,
+          ...(payload.title !== undefined ? { title: String(payload.title).trim() || t.title } : {}),
+          ...(payload.priority !== undefined ? { priority: payload.priority } : {}),
+          ...(payload.dueDate !== undefined ? { dueDate: payload.dueDate || null } : {}),
+          ...(payload.project !== undefined ? { project: String(payload.project).trim() } : {}),
+          ...(payload.note !== undefined ? { note: String(payload.note) } : {}),
+          ...(payload.subtasks !== undefined ? { subtasks: payload.subtasks } : {}),
+          completed,
+          updatedAt: now,
+          completedAt: completed ? (t.completed ? t.completedAt || now : now) : null
+        }
+      })
+      applyTodos(next)
+      if (opts && opts.toast) showToast(opts.toast)
+      return true
+    }
+    state.todoSaving = true
+    try {
+      const res = await window.orca.plugin.request('todo.update', payload)
+      if (res && res.ok) {
+        if (opts && opts.closeAfter && state.todoExpandedId === payload.id) {
+          state.todoExpandedId = null
+          state.todoDraft = null
+          state.todoSubtaskInput = ''
+        }
+        applyTodos(res.todos)
+        if (opts && opts.toast) showToast(opts.toast)
+        return true
+      }
+      showToast((res && res.error) || '保存待办失败')
+      return false
+    } catch (err) {
+      showToast('保存待办失败：' + (err && err.message ? err.message : String(err)))
+      return false
+    } finally {
+      state.todoSaving = false
+    }
+  }
+
+  async function deleteTodoItemById(id) {
+    const existing = state.todos.find((t) => t.id === id)
+    if (!existing) return
+    if (!hasOrcaBridge()) {
+      const removed = existing
+      if (state.todoExpandedId === id) {
+        state.todoExpandedId = null
+        state.todoDraft = null
+        state.todoSubtaskInput = ''
+      }
+      applyTodos(state.todos.filter((t) => t.id !== id))
+      showToast(`已删除「${removed.title.slice(0, 18)}」`, {
+        label: '撤销',
+        duration: 5000,
+        onClick: () => applyTodos([removed, ...state.todos])
+      })
+      return
+    }
+    try {
+      const res = await window.orca.plugin.request('todo.delete', { id })
+      if (res && res.ok) {
+        const removed = res.deleted || existing
+        if (state.todoExpandedId === id) {
+          state.todoExpandedId = null
+          state.todoDraft = null
+          state.todoSubtaskInput = ''
+        }
+        applyTodos(res.todos)
+        showToast(`已删除「${removed.title.slice(0, 18)}」`, {
+          label: '撤销',
+          duration: 5500,
+          onClick: async () => {
+            try {
+              const r = await window.orca.plugin.request('todo.restore', { todo: removed })
+              if (r && r.ok) {
+                applyTodos(r.todos)
+                showToast('已恢复待办')
+              } else {
+                showToast((r && r.error) || '恢复失败')
+              }
+            } catch {
+              showToast('恢复失败')
+            }
+          }
+        })
+      } else {
+        showToast((res && res.error) || '删除待办失败')
+      }
+    } catch (err) {
+      showToast('删除待办失败：' + (err && err.message ? err.message : String(err)))
+    }
+  }
+
+  function openTodoDrawer(todo) {
+    if (!todo) return
+    state.todoExpandedId = todo.id
+    state.todoDraft = {
+      id: todo.id,
+      title: todo.title,
+      priority: todo.priority || 'medium',
+      dueDate: todo.dueDate || '',
+      project: todo.project || '',
+      customProjectMode: false,
+      note: todo.note || ''
+    }
+    state.todoSubtaskInput = ''
+    renderContentOnly()
+  }
+
+  function closeTodoDrawer() {
+    state.todoExpandedId = null
+    state.todoDraft = null
+    state.todoSubtaskInput = ''
+    renderContentOnly()
+  }
+
+  async function saveTodoDraft(closeAfter) {
+    const draft = state.todoDraft
+    if (!draft) return
+    const title = String(draft.title || '').replace(/\s+/g, ' ').trim()
+    if (!title) {
+      showToast('待办标题不能为空')
+      return
+    }
+    const project = String(draft.project || '').replace(/\s+/g, ' ').trim().slice(0, 64)
+    const ok = await mutateTodoUpdate(
+      {
+        id: draft.id,
+        title,
+        priority: draft.priority,
+        dueDate: draft.dueDate || null,
+        project,
+        note: draft.note || ''
+      },
+      { closeAfter: Boolean(closeAfter), toast: '已保存待办' }
+    )
+    if (ok && !closeAfter && state.todoDraft && state.todoDraft.id === draft.id) {
+      state.todoDraft.customProjectMode = false
+      state.todoDraft.project = project
+    }
+  }
+
+  function getTodoView() {
+    const today = formatLocalIsoDate(0)
+    const all = state.todos
+    const projects = collectTodoProjects()
+    const hasInbox = all.some((t) => !t.project)
+    if (
+      state.todoProjectFilter !== 'all' &&
+      state.todoProjectFilter !== TODO_INBOX_KEY &&
+      !projects.includes(state.todoProjectFilter)
+    ) {
+      state.todoProjectFilter = 'all'
+    }
+    const q = state.searchQuery.trim().toLowerCase()
+    const scoped = all.filter((t) => {
+      if (state.todoProjectFilter === TODO_INBOX_KEY && t.project) return false
+      if (
+        state.todoProjectFilter !== 'all' &&
+        state.todoProjectFilter !== TODO_INBOX_KEY &&
+        t.project !== state.todoProjectFilter
+      ) {
+        return false
+      }
+      if (!q) return true
+      const subTxt = (t.subtasks || []).map((s) => s.title).join(' ')
+      return `${t.title} ${t.project || '收件箱'} ${t.note || ''} ${subTxt}`.toLowerCase().includes(q)
+    })
+    const openItems = scoped.filter((t) => !t.completed)
+    const doneItems = scoped.filter((t) => t.completed)
+    const overdueItems = openItems.filter((t) => t.dueDate && t.dueDate < today)
+    const todayItems = openItems.filter((t) => t.dueDate === today)
+    const highItems = openItems.filter((t) => t.priority === 'high')
+    const filtered =
+      state.todoFilter === 'today'
+        ? todayItems
+        : state.todoFilter === 'overdue'
+          ? overdueItems
+          : state.todoFilter === 'high'
+            ? highItems
+            : state.todoFilter === 'done'
+              ? doneItems
+              : openItems
+    return {
+      all,
+      projects,
+      hasInbox,
+      scoped,
+      openItems,
+      doneItems,
+      overdueItems,
+      todayItems,
+      highItems,
+      filtered,
+      hasScope: Boolean(q || state.todoProjectFilter !== 'all')
+    }
   }
 
   function registerJumpTarget(target, taskId) {
@@ -732,6 +1216,9 @@
 
     // Segmented nav counts (Single Source of Truth!)
     navCountTasksEl.textContent = snap.mode === 'l1' ? '—' : String(m.total)
+    if (navCountTodosEl) {
+      navCountTodosEl.textContent = String(state.todos.filter((t) => !t.completed).length)
+    }
     navCountWsEl.textContent = String(m.wsTotal)
 
     document.querySelectorAll('.mc-seg-btn').forEach((btn) => {
@@ -740,14 +1227,29 @@
       btn.setAttribute('aria-selected', String(active))
     })
     const tasksActive = state.activeTab === 'tasks'
-    groupToggleEl.hidden = !tasksActive || snap.mode !== 'full'
-    groupLabelEl.textContent = state.taskGroupBy === 'status' ? '按状态' : '按分类'
-    groupToggleEl.title = state.taskGroupBy === 'status' ? '切换为按分类分组' : '切换为按状态分组'
-    groupToggleEl.classList.toggle('is-project', state.taskGroupBy === 'project')
+    const todosActive = state.activeTab === 'todos'
+    groupToggleEl.hidden = (!tasksActive || snap.mode !== 'full') && !todosActive
+    if (todosActive) {
+      groupLabelEl.textContent = state.todoGroupBy === 'date' ? '按日程' : '按项目'
+      groupToggleEl.title = state.todoGroupBy === 'date' ? '切换为按项目分组' : '切换为按日程分组'
+      groupToggleEl.classList.toggle('is-project', state.todoGroupBy === 'project')
+    } else {
+      groupLabelEl.textContent = state.taskGroupBy === 'status' ? '按状态' : '按分类'
+      groupToggleEl.title = state.taskGroupBy === 'status' ? '切换为按分类分组' : '切换为按状态分组'
+      groupToggleEl.classList.toggle('is-project', state.taskGroupBy === 'project')
+    }
+    openPanoBtnEl.hidden = todosActive
     toggleSearchBtnEl.classList.toggle('active', state.searchOpen)
     toggleSearchBtnEl.setAttribute('aria-expanded', String(state.searchOpen))
-    const filters = [tasksActive && snap.mode === 'full' && state.projectFilter !== 'all' ? state.projectFilter : '',
-      state.searchQuery.trim() ? `“${state.searchQuery.trim()}”` : ''].filter(Boolean)
+    const filters = [
+      tasksActive && snap.mode === 'full' && state.projectFilter !== 'all' ? state.projectFilter : '',
+      todosActive && state.todoProjectFilter !== 'all'
+        ? state.todoProjectFilter === TODO_INBOX_KEY
+          ? '收件箱'
+          : state.todoProjectFilter
+        : '',
+      state.searchQuery.trim() ? `“${state.searchQuery.trim()}”` : ''
+    ].filter(Boolean)
     filterSummaryEl.hidden = state.searchOpen || !filters.length
     filterSummaryEl.innerHTML = filterSummaryEl.hidden ? '' : `
       <span title="${esc(filters.join(' · '))}">筛选 · ${esc(filters.join(' · '))}</span>
@@ -768,6 +1270,23 @@
       } else {
         statusStripEl.innerHTML = renderQueueFilters(view)
       }
+    } else if (todosActive) {
+      const tv = getTodoView()
+      const todoQueues = [
+        { key: 'open', label: '待办', count: tv.openItems.length },
+        { key: 'today', label: '今天', count: tv.todayItems.length },
+        { key: 'overdue', label: '逾期', count: tv.overdueItems.length },
+        { key: 'high', label: '高优', count: tv.highItems.length },
+        { key: 'done', label: '已完成', count: tv.doneItems.length }
+      ]
+      statusStripEl.innerHTML = `<div class="mc-queues" role="group" aria-label="待办状态筛选">${todoQueues
+        .map(
+          (qItem) => `<button type="button" class="mc-queue ${qItem.count ? 'has-items' : ''}" data-todo-filter="${qItem.key}"
+            aria-pressed="${state.todoFilter === qItem.key}" aria-label="${qItem.label}，${qItem.count} 项">
+            <span class="mc-queue-num">${qItem.count}</span><span>${qItem.label}</span>
+          </button>`
+        )
+        .join('')}</div>`
     } else {
       statusStripEl.innerHTML = `
         <div class="mc-status-tabs" role="group" aria-label="工作区筛选">
@@ -782,7 +1301,12 @@
 
     // Update persistent Filter Drawer (NEVER recreates #sbSearchInput!)
     filterDrawerEl.style.display = state.searchOpen ? 'flex' : 'none'
-    searchInputEl.placeholder = state.activeTab === 'tasks' ? '搜索任务、分类、回复状态…' : '搜索 Bot、对话、分支…'
+    searchInputEl.placeholder =
+      state.activeTab === 'tasks'
+        ? '搜索任务、分类、回复状态…'
+        : todosActive
+          ? '搜索待办、分类、子步骤、备注…'
+          : '搜索 Bot、对话、分支…'
     if (!state.imeComposing && searchInputEl.value !== state.searchQuery) {
       searchInputEl.value = state.searchQuery
     }
@@ -798,12 +1322,28 @@
           return `<button type="button" class="mc-chip ${state.projectFilter === p ? 'active' : ''}" aria-pressed="${state.projectFilter === p}" data-proj-filter="${esc(p)}">${esc(label)}</button>`
         })
         .join('')
+    } else if (state.searchOpen && todosActive) {
+      const tv = getTodoView()
+      const chips = [
+        { key: 'all', label: '全部分类' },
+        { key: TODO_INBOX_KEY, label: '收件箱' },
+        ...tv.projects.map((p) => ({ key: p, label: p }))
+      ]
+      projChipsWrapEl.style.display = 'flex'
+      projChipsWrapEl.innerHTML = chips
+        .map(
+          (c) =>
+            `<button type="button" class="mc-chip ${state.todoProjectFilter === c.key ? 'active' : ''}" aria-pressed="${state.todoProjectFilter === c.key}" data-todo-proj-filter="${esc(c.key)}">${esc(c.label)}</button>`
+        )
+        .join('')
     } else {
       projChipsWrapEl.style.display = 'none'
     }
 
-    // Degraded 1-line strip (shown for L1-only OR partial degradation)
-    if (snap.mode === 'l1' || isPartialDegraded) {
+    syncComposerMetaUI()
+
+    // Degraded 1-line strip (shown for L1-only OR partial degradation, except on local todos tab)
+    if (!todosActive && (snap.mode === 'l1' || isPartialDegraded)) {
       degradedStripEl.style.display = 'flex'
       degradedTextEl.textContent =
         (snap.l2Status && snap.l2Status.degradedReason) || '仅 L1 原生实时态（无 L2 流程连线）'
@@ -1045,6 +1585,240 @@
         `
         : ''}
     `
+  }
+
+  // ===== TAB: LOCAL TODOS (Todoist-style) =====
+  function renderTodoCard(todo, projects) {
+    const due = getTodoDueInfo(todo.dueDate, todo.completed)
+    const isExpanded = state.todoExpandedId === todo.id
+    const subtasks = Array.isArray(todo.subtasks) ? todo.subtasks : []
+    const doneSub = subtasks.filter((s) => s.done).length
+    const draft = isExpanded && state.todoDraft && state.todoDraft.id === todo.id ? state.todoDraft : null
+    const today = formatLocalIsoDate(0)
+    const tomorrow = formatLocalIsoDate(1)
+
+    const checkIcon = todo.completed
+      ? `<svg width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 6.3L4.8 8.9L9.8 3.4"/></svg>`
+      : ''
+
+    const badges = []
+    if (due.label) {
+      badges.push(`<span class="mc-todo-badge ${esc(due.cls)}">${esc(due.label)}</span>`)
+    }
+    if (todo.priority === 'high' && !todo.completed) {
+      badges.push(`<span class="mc-todo-badge prio-high">高优</span>`)
+    }
+    if (todo.project) {
+      badges.push(`<span class="mc-cat-badge kind-project">${esc(todo.project)}</span>`)
+    }
+    if (subtasks.length > 0) {
+      badges.push(
+        `<span class="mc-todo-badge subtasks ${doneSub === subtasks.length ? 'all-done' : ''}" title="子步骤进度">✓ ${doneSub}/${subtasks.length}</span>`
+      )
+    }
+    if (todo.note) {
+      badges.push(
+        `<span class="mc-todo-badge note-ind" title="${esc(todo.note.slice(0, 120))}"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h6"/></svg></span>`
+      )
+    }
+
+    let drawerHtml = ''
+    if (isExpanded && draft) {
+      const selectOpts = [
+        `<option value="">收件箱（未分类）</option>`,
+        ...projects.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`)
+      ]
+      if (draft.project && !draft.customProjectMode && !projects.includes(draft.project)) {
+        selectOpts.splice(1, 0, `<option value="${esc(draft.project)}">${esc(draft.project)}</option>`)
+      }
+      selectOpts.push(`<option value="${TODO_NEW_PROJECT_VALUE}">+ 新建分类…</option>`)
+      const selectVal = draft.customProjectMode ? TODO_NEW_PROJECT_VALUE : (draft.project || '')
+
+      const subListHtml = subtasks
+        .map(
+          (s) => `
+          <div class="mc-todo-subtask-item">
+            <button type="button" class="mc-todo-sub-check ${s.done ? 'is-done' : ''}" data-todo-sub-toggle="${esc(todo.id)}" data-sub-id="${esc(s.id)}" aria-label="${s.done ? '取消完成子步骤' : '完成子步骤'}">
+              ${s.done ? `<svg width="8" height="8" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 6.3L4.8 8.9L9.8 3.4"/></svg>` : ''}
+            </button>
+            <span class="mc-todo-sub-title ${s.done ? 'is-done' : ''}">${esc(s.title)}</span>
+            <button type="button" class="mc-todo-sub-del" data-todo-sub-del="${esc(todo.id)}" data-sub-id="${esc(s.id)}" aria-label="删除子步骤">×</button>
+          </div>
+        `
+        )
+        .join('')
+
+      drawerHtml = `
+        <div class="mc-todo-drawer" data-todo-drawer="${esc(todo.id)}">
+          <div class="mc-todo-field">
+            <span class="mc-todo-field-label">标题</span>
+            <input type="text" class="mc-todo-title-edit" data-todo-draft-title="${esc(todo.id)}" maxlength="160" value="${esc(draft.title)}" />
+          </div>
+          <div class="mc-todo-meta-group" role="group" aria-label="优先级">
+            <button type="button" class="mc-todo-opt-chip prio-high ${draft.priority === 'high' ? 'active' : ''}" data-draft-prio="high">高优</button>
+            <button type="button" class="mc-todo-opt-chip prio-medium ${draft.priority === 'medium' ? 'active' : ''}" data-draft-prio="medium">中</button>
+            <button type="button" class="mc-todo-opt-chip prio-low ${draft.priority === 'low' ? 'active' : ''}" data-draft-prio="low">低</button>
+          </div>
+          <div class="mc-todo-meta-group" role="group" aria-label="截止日期">
+            <button type="button" class="mc-todo-opt-chip ${draft.dueDate === today ? 'active' : ''}" data-draft-date="today">今天</button>
+            <button type="button" class="mc-todo-opt-chip ${draft.dueDate === tomorrow ? 'active' : ''}" data-draft-date="tomorrow">明天</button>
+            <input type="date" class="mc-todo-date-input" data-draft-date-input="1" value="${esc(draft.dueDate || '')}" aria-label="指定截止日期" />
+            <button type="button" class="mc-todo-opt-chip" data-draft-date="clear">无</button>
+          </div>
+          <div class="mc-todo-meta-group mc-todo-proj-row">
+            <select class="mc-todo-select" data-draft-project-select="1" aria-label="选择项目分类">
+              ${selectOpts.join('')}
+            </select>
+            <input type="text" class="mc-todo-proj-custom" data-draft-project-custom="1" maxlength="64" placeholder="输入新分类名…" value="${esc(draft.customProjectMode ? draft.project : '')}" ${draft.customProjectMode ? '' : 'hidden'} />
+          </div>
+          <div class="mc-todo-field">
+            <span class="mc-todo-field-label">子步骤（${doneSub}/${subtasks.length}）</span>
+            ${subListHtml ? `<div class="mc-todo-subtasks-list">${subListHtml}</div>` : ''}
+            <div class="mc-todo-sub-add-row">
+              <input type="text" class="mc-todo-sub-input" data-todo-sub-input="${esc(todo.id)}" maxlength="160" placeholder="添加子步骤…（回车添加）" value="${esc(state.todoSubtaskInput)}" />
+              <button type="button" class="mc-btn-sm" data-todo-sub-add="${esc(todo.id)}">+</button>
+            </div>
+          </div>
+          <div class="mc-todo-field">
+            <span class="mc-todo-field-label">进度备注</span>
+            <textarea class="mc-todo-note-input" data-todo-draft-note="${esc(todo.id)}" maxlength="2000" placeholder="记录当前进展、卡点或关键链接…">${esc(draft.note)}</textarea>
+          </div>
+          <div class="mc-todo-drawer-foot">
+            <button type="button" class="mc-btn-sm danger" data-todo-delete="${esc(todo.id)}">删除</button>
+            <div style="display:flex;gap:5px;">
+              <button type="button" class="mc-btn-sm" data-todo-close="1">收起</button>
+              <button type="button" class="mc-btn-sm primary" data-todo-save="1">保存</button>
+            </div>
+          </div>
+        </div>
+      `
+      // sync select default via data attribute handled after innerHTML
+      drawerHtml = drawerHtml.replace(
+        `data-draft-project-select="1"`,
+        `data-draft-project-select="1" data-selected="${esc(selectVal)}"`
+      )
+    }
+
+    return `
+      <article class="mc-todo-card prio-${esc(todo.priority || 'medium')} ${todo.completed ? 'is-completed' : ''} ${due.bucket === 'overdue' ? 'is-overdue' : ''} ${isExpanded ? 'is-expanded' : ''}" data-todo-id="${esc(todo.id)}">
+        <div class="mc-todo-row" data-todo-toggle-expand="${esc(todo.id)}">
+          <button type="button" class="mc-todo-check prio-${esc(todo.priority || 'medium')} ${todo.completed ? 'is-done' : ''}" data-stop-prop="1" data-todo-toggle-done="${esc(todo.id)}" aria-label="${todo.completed ? '标记为未完成' : '标记为已完成'}">${checkIcon}</button>
+          <div class="mc-todo-body">
+            <div class="mc-todo-title" title="${esc(todo.title)}">${esc(todo.title)}</div>
+            ${badges.length ? `<div class="mc-todo-meta">${badges.join('')}</div>` : ''}
+          </div>
+          <div class="mc-todo-row-actions">
+            <button type="button" class="mc-icon-action-btn" data-stop-prop="1" data-todo-edit="${esc(todo.id)}" title="${isExpanded ? '收起详情' : '编辑、子步骤与备注'}" aria-label="编辑待办">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5a1.6 1.6 0 0 1 2.2 2.2L5.6 12.8 2.5 13.5l.7-3.1 8.3-7.9Z"/></svg>
+            </button>
+            <button type="button" class="mc-icon-action-btn is-danger" data-stop-prop="1" data-todo-delete="${esc(todo.id)}" title="删除待办（可撤销）" aria-label="删除待办">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.8 4.2h10.4M6 4.2V2.8h4v1.4M4.3 4.2l.6 9h6.2l.6-9"/></svg>
+            </button>
+          </div>
+        </div>
+        ${drawerHtml}
+      </article>
+    `
+  }
+
+  function renderTodoSection(key, title, rows, hint, projects, forceOpen) {
+    if (!rows.length) return ''
+    const collapsed = !forceOpen && state.collapsedSections.has(key)
+    const label = `<span class="mc-sec-title">${esc(title)}</span>
+      <span class="mc-sec-count">${rows.length}</span>
+      <span class="mc-sec-hint">${esc(hint || '')}</span>`
+    const heading = forceOpen
+      ? `<div class="mc-section-label">${label}</div>`
+      : `<button type="button" class="mc-section-label" data-section="${esc(key)}" aria-expanded="${!collapsed}">
+          ${label}<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+        </button>`
+    return `<section class="mc-task-section" data-group="${esc(key)}">
+      ${heading}
+      ${collapsed ? '' : `<div class="mc-card-list">${rows.map((t) => renderTodoCard(t, projects)).join('')}</div>`}
+    </section>`
+  }
+
+  function renderTodosTab() {
+    const tv = getTodoView()
+    if (!tv.all.length) {
+      return `
+        <div class="mc-todo-empty-hint">
+          <strong style="font-size:12.5px;">还没有待办事项</strong>
+          <span style="font-size:11.5px;color:var(--mc-text-3);">在上方输入框直接回车即可创建，数据仅保存在本机。</span>
+        </div>
+      `
+    }
+
+    const forceOpen = state.todoFilter !== 'open' || tv.hasScope
+    if (!tv.filtered.length) {
+      return `
+        <div class="mc-todo-empty-hint">
+          <strong style="font-size:12.5px;">当前筛选下暂无待办</strong>
+          <button type="button" class="mc-btn-sm" id="resetTodoFiltersBtn">查看全部待办</button>
+        </div>
+      `
+    }
+
+    let html = ''
+    if (state.todoFilter === 'done') {
+      html += renderTodoSection('todo:done', '已完成', tv.doneItems, '点击圆圈可恢复', tv.projects, true)
+      return html
+    }
+
+    if (state.todoFilter !== 'open') {
+      const titles = {
+        today: ['今天', '今日到期'],
+        overdue: ['已逾期', '请优先处理'],
+        high: ['高优先级', '重要待办']
+      }
+      const [tTitle, tHint] = titles[state.todoFilter] || ['待办', '']
+      html += renderTodoSection(`todo:${state.todoFilter}`, tTitle, tv.filtered, tHint, tv.projects, true)
+      return html
+    }
+
+    if (state.todoGroupBy === 'project') {
+      const byProj = new Map()
+      for (const item of tv.openItems) {
+        const key = item.project || TODO_INBOX_KEY
+        if (!byProj.has(key)) byProj.set(key, [])
+        byProj.get(key).push(item)
+      }
+      const orderedKeys = []
+      if (byProj.has(TODO_INBOX_KEY)) orderedKeys.push(TODO_INBOX_KEY)
+      Array.from(byProj.keys())
+        .filter((k) => k !== TODO_INBOX_KEY)
+        .sort((a, b) => a.localeCompare(b, 'zh-CN'))
+        .forEach((k) => orderedKeys.push(k))
+      for (const key of orderedKeys) {
+        const rows = byProj.get(key)
+        const label = key === TODO_INBOX_KEY ? '收件箱' : key
+        const highCnt = rows.filter((r) => r.priority === 'high').length
+        html += renderTodoSection(
+          `todo-proj:${key}`,
+          label,
+          rows,
+          highCnt ? `${highCnt} 项高优` : '',
+          tv.projects,
+          tv.hasScope
+        )
+      }
+    } else {
+      const today = formatLocalIsoDate(0)
+      const overdue = tv.openItems.filter((t) => t.dueDate && t.dueDate < today)
+      const dueToday = tv.openItems.filter((t) => t.dueDate === today)
+      const upcoming = tv.openItems.filter((t) => t.dueDate && t.dueDate > today)
+      const undated = tv.openItems.filter((t) => !t.dueDate)
+      html += renderTodoSection('todo:overdue', '已逾期', overdue, '优先处理', tv.projects, forceOpen)
+      html += renderTodoSection('todo:today', '今天', dueToday, '今日聚焦', tv.projects, forceOpen)
+      html += renderTodoSection('todo:upcoming', '即将到期', upcoming, '按日期排序', tv.projects, forceOpen)
+      html += renderTodoSection('todo:none', '无截止日', undated, '随时推进', tv.projects, forceOpen)
+    }
+
+    if (tv.doneItems.length > 0) {
+      html += renderTodoSection('todo:done', '已完成', tv.doneItems, '可随时恢复', tv.projects, false)
+    }
+
+    return html
   }
 
   // ===== TAB 1: TASKS =====
@@ -1492,16 +2266,30 @@
 
   function renderContentOnly(view) {
     const snap = state.snapshot
-    if (!snap) return
+    if (!snap && state.activeTab !== 'todos') return
     state.jumpRegistry.clear()
     state.projectOpenRegistry.clear()
-    sbContentEl.innerHTML = state.activeTab === 'tasks' ? renderTasksTab(snap, view || getTaskView(snap)) : renderWorkspacesTab(snap)
-    renderPanorama(snap)
+    if (state.activeTab === 'todos') {
+      sbContentEl.innerHTML = renderTodosTab()
+      const sel = sbContentEl.querySelector('[data-draft-project-select][data-selected]')
+      if (sel) sel.value = sel.dataset.selected || ''
+    } else {
+      sbContentEl.innerHTML =
+        state.activeTab === 'tasks' ? renderTasksTab(snap, view || getTaskView(snap)) : renderWorkspacesTab(snap)
+    }
+    if (snap) renderPanorama(snap)
   }
 
   function render() {
     const snap = state.snapshot
-    if (!snap) return
+    if (!snap) {
+      if (state.activeTab === 'todos') {
+        if (navCountTodosEl) navCountTodosEl.textContent = String(state.todos.filter((t) => !t.completed).length)
+        syncComposerMetaUI()
+        renderContentOnly()
+      }
+      return
+    }
     const view = state.activeTab === 'tasks' ? getTaskView(snap) : null
     renderChrome(snap, view)
     renderContentOnly(view)
@@ -1585,10 +2373,21 @@
     if (wf) {
       state.wsFilter = wf.dataset.wsFilter
       refreshSelection()
+      return
+    }
+    const todoF = e.target.closest('[data-todo-filter]')
+    if (todoF) {
+      state.todoFilter = todoF.dataset.todoFilter
+      refreshSelection()
     }
   })
 
   groupToggleEl.addEventListener('click', () => {
+    if (state.activeTab === 'todos') {
+      state.todoGroupBy = state.todoGroupBy === 'date' ? 'project' : 'date'
+      refreshSelection()
+      return
+    }
     state.userOverrodeGroupBy = true
     state.taskGroupBy = state.taskGroupBy === 'status' ? 'project' : 'status'
     refreshSelection()
@@ -1598,6 +2397,7 @@
     if (!e.target.closest('[data-clear-scope]')) return
     state.searchQuery = ''
     if (state.activeTab === 'tasks') state.projectFilter = 'all'
+    if (state.activeTab === 'todos') state.todoProjectFilter = 'all'
     refreshSelection()
   })
 
@@ -1606,6 +2406,73 @@
     if (pf) {
       state.projectFilter = pf.dataset.projFilter
       refreshSelection()
+      return
+    }
+    const tpf = e.target.closest('[data-todo-proj-filter]')
+    if (tpf) {
+      state.todoProjectFilter = tpf.dataset.todoProjFilter
+      refreshSelection()
+    }
+  })
+
+  // ===== TODO COMPOSER EVENTS (IME-safe) =====
+  todoAddMetaBtnEl.addEventListener('click', () => {
+    state.todoComposerMetaOpen = !state.todoComposerMetaOpen
+    syncComposerMetaUI()
+  })
+  todoAddBtnEl.addEventListener('click', () => {
+    void createTodoFromComposer()
+  })
+  todoAddInputEl.addEventListener('compositionstart', () => {
+    state.todoComposeComposing = true
+  })
+  todoAddInputEl.addEventListener('compositionend', () => {
+    state.todoComposeComposing = false
+  })
+  todoAddInputEl.addEventListener('keydown', (e) => {
+    if (state.todoComposeComposing || e.isComposing) return
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      void createTodoFromComposer()
+    }
+  })
+  todoComposerEl.addEventListener('click', (e) => {
+    const prioBtn = e.target.closest('[data-compose-prio]')
+    if (prioBtn) {
+      state.todoComposePriority = prioBtn.dataset.composePrio
+      syncComposerMetaUI()
+      return
+    }
+    const dateBtn = e.target.closest('[data-compose-date]')
+    if (dateBtn) {
+      const kind = dateBtn.dataset.composeDate
+      if (kind === 'today') state.todoComposeDueDate = formatLocalIsoDate(0)
+      else if (kind === 'tomorrow') state.todoComposeDueDate = formatLocalIsoDate(1)
+      else state.todoComposeDueDate = ''
+      syncComposerMetaUI()
+    }
+  })
+  todoAddDateEl.addEventListener('change', (e) => {
+    state.todoComposeDueDate = e.target.value || ''
+    syncComposerMetaUI()
+  })
+  todoAddProjectSelectEl.addEventListener('change', (e) => {
+    if (e.target.value === TODO_NEW_PROJECT_VALUE) {
+      state.todoComposeCustomMode = true
+      state.todoComposeProject = ''
+      syncComposerMetaUI()
+      todoAddProjectCustomEl.focus()
+    } else {
+      state.todoComposeCustomMode = false
+      state.todoComposeProject = e.target.value || ''
+      syncComposerMetaUI()
+    }
+  })
+  todoAddProjectCustomEl.addEventListener('keydown', (e) => {
+    if (e.isComposing) return
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      void createTodoFromComposer()
     }
   })
 
@@ -1724,27 +2591,215 @@
 
   sbContentEl.addEventListener('input', (e) => {
     const input = e.target.closest('[data-rename-input]')
-    if (!input) return
-    state.editingProjectTitle = input.value
+    if (input) {
+      state.editingProjectTitle = input.value
+      return
+    }
+    const titleEdit = e.target.closest('[data-todo-draft-title]')
+    if (titleEdit && state.todoDraft) {
+      state.todoDraft.title = titleEdit.value
+      return
+    }
+    const noteEdit = e.target.closest('[data-todo-draft-note]')
+    if (noteEdit && state.todoDraft) {
+      state.todoDraft.note = noteEdit.value
+      return
+    }
+    const customProj = e.target.closest('[data-draft-project-custom]')
+    if (customProj && state.todoDraft) {
+      state.todoDraft.project = customProj.value
+      return
+    }
+    const subInput = e.target.closest('[data-todo-sub-input]')
+    if (subInput) {
+      state.todoSubtaskInput = subInput.value
+    }
   })
+
+  sbContentEl.addEventListener('change', (e) => {
+    if (!state.todoDraft) return
+    const dateInput = e.target.closest('[data-draft-date-input]')
+    if (dateInput) {
+      state.todoDraft.dueDate = dateInput.value || ''
+      renderContentOnly()
+      return
+    }
+    const projSel = e.target.closest('[data-draft-project-select]')
+    if (projSel) {
+      if (projSel.value === TODO_NEW_PROJECT_VALUE) {
+        state.todoDraft.customProjectMode = true
+        state.todoDraft.project = ''
+        renderContentOnly()
+        sbContentEl.querySelector('[data-draft-project-custom]')?.focus()
+      } else {
+        state.todoDraft.customProjectMode = false
+        state.todoDraft.project = projSel.value || ''
+        renderContentOnly()
+      }
+    }
+  })
+
+  async function addSubtaskFromDraft(todoId) {
+    const title = String(state.todoSubtaskInput || '').replace(/\s+/g, ' ').trim()
+    if (!title) return
+    const todo = state.todos.find((t) => t.id === todoId)
+    if (!todo) return
+    const nextSubs = (todo.subtasks || []).concat({
+      id: makeLocalId('sub'),
+      title: title.slice(0, 160),
+      done: false
+    })
+    state.todoSubtaskInput = ''
+    await mutateTodoUpdate({ id: todoId, subtasks: nextSubs })
+    sbContentEl.querySelector(`[data-todo-sub-input="${todoId}"]`)?.focus()
+  }
 
   sbContentEl.addEventListener('keydown', (e) => {
     const input = e.target.closest('[data-rename-input]')
-    if (!input) return
-    if (e.isComposing) return
-    if (e.key === 'Enter') {
+    if (input) {
+      if (e.isComposing) return
+      if (e.key === 'Enter') {
+        e.preventDefault()
+        e.stopPropagation()
+        void saveProjectChatRename(input.dataset.renameInput, input.value)
+      } else if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        closeProjectRenameEditor()
+      }
+      return
+    }
+    const subInput = e.target.closest('[data-todo-sub-input]')
+    if (subInput && !e.isComposing && e.key === 'Enter') {
       e.preventDefault()
       e.stopPropagation()
-      void saveProjectChatRename(input.dataset.renameInput, input.value)
-    } else if (e.key === 'Escape') {
-      e.preventDefault()
-      e.stopPropagation()
-      closeProjectRenameEditor()
+      void addSubtaskFromDraft(subInput.dataset.todoSubInput)
+      return
+    }
+    const titleEdit = e.target.closest('[data-todo-draft-title]')
+    if (titleEdit && !e.isComposing) {
+      if (e.key === 'Enter') {
+        e.preventDefault()
+        void saveTodoDraft(false)
+      } else if (e.key === 'Escape') {
+        e.preventDefault()
+        closeTodoDrawer()
+      }
     }
   })
 
   sbContentEl.addEventListener('click', (e) => {
     if (handleSharedAction(e)) return
+
+    // ===== TODO TAB ACTIONS =====
+    const todoCheck = e.target.closest('[data-todo-toggle-done]')
+    if (todoCheck) {
+      e.stopPropagation()
+      const id = todoCheck.dataset.todoToggleDone
+      const item = state.todos.find((t) => t.id === id)
+      if (item) {
+        const nextDone = !item.completed
+        void mutateTodoUpdate(
+          { id, completed: nextDone },
+          { toast: nextDone ? '已完成待办' : '已恢复为待办' }
+        )
+      }
+      return
+    }
+
+    const todoDel = e.target.closest('[data-todo-delete]')
+    if (todoDel) {
+      e.stopPropagation()
+      void deleteTodoItemById(todoDel.dataset.todoDelete)
+      return
+    }
+
+    const todoEdit = e.target.closest('[data-todo-edit]')
+    if (todoEdit) {
+      e.stopPropagation()
+      const id = todoEdit.dataset.todoEdit
+      if (state.todoExpandedId === id) {
+        closeTodoDrawer()
+      } else {
+        openTodoDrawer(state.todos.find((t) => t.id === id))
+        sbContentEl.querySelector(`[data-todo-draft-title="${id}"]`)?.focus()
+      }
+      return
+    }
+
+    const todoExpand = e.target.closest('[data-todo-toggle-expand]')
+    if (todoExpand) {
+      const id = todoExpand.dataset.todoToggleExpand
+      if (state.todoExpandedId === id) closeTodoDrawer()
+      else openTodoDrawer(state.todos.find((t) => t.id === id))
+      return
+    }
+
+    const draftPrio = e.target.closest('[data-draft-prio]')
+    if (draftPrio && state.todoDraft) {
+      state.todoDraft.priority = draftPrio.dataset.draftPrio
+      renderContentOnly()
+      return
+    }
+
+    const draftDate = e.target.closest('[data-draft-date]')
+    if (draftDate && state.todoDraft) {
+      const kind = draftDate.dataset.draftDate
+      if (kind === 'today') state.todoDraft.dueDate = formatLocalIsoDate(0)
+      else if (kind === 'tomorrow') state.todoDraft.dueDate = formatLocalIsoDate(1)
+      else state.todoDraft.dueDate = ''
+      renderContentOnly()
+      return
+    }
+
+    const subAdd = e.target.closest('[data-todo-sub-add]')
+    if (subAdd) {
+      void addSubtaskFromDraft(subAdd.dataset.todoSubAdd)
+      return
+    }
+
+    const subToggle = e.target.closest('[data-todo-sub-toggle]')
+    if (subToggle) {
+      const todoId = subToggle.dataset.todoSubToggle
+      const subId = subToggle.dataset.subId
+      const todo = state.todos.find((t) => t.id === todoId)
+      if (todo) {
+        const nextSubs = (todo.subtasks || []).map((s) =>
+          s.id === subId ? { ...s, done: !s.done } : s
+        )
+        void mutateTodoUpdate({ id: todoId, subtasks: nextSubs })
+      }
+      return
+    }
+
+    const subDel = e.target.closest('[data-todo-sub-del]')
+    if (subDel) {
+      const todoId = subDel.dataset.todoSubDel
+      const subId = subDel.dataset.subId
+      const todo = state.todos.find((t) => t.id === todoId)
+      if (todo) {
+        const nextSubs = (todo.subtasks || []).filter((s) => s.id !== subId)
+        void mutateTodoUpdate({ id: todoId, subtasks: nextSubs })
+      }
+      return
+    }
+
+    if (e.target.closest('[data-todo-save]')) {
+      void saveTodoDraft(false)
+      return
+    }
+    if (e.target.closest('[data-todo-close]')) {
+      closeTodoDrawer()
+      return
+    }
+    if (e.target.closest('#resetTodoFiltersBtn')) {
+      state.todoFilter = 'open'
+      state.todoProjectFilter = 'all'
+      state.searchQuery = ''
+      searchInputEl.value = ''
+      refreshSelection()
+      return
+    }
 
     const section = e.target.closest('[data-section]')
     if (section) {
@@ -1845,7 +2900,11 @@
     window.orca.plugin.on('snapshot.updated', (snap) => {
       applySnapshot(snap)
     })
+    window.orca.plugin.on('todos.updated', (todos) => {
+      applyTodos(todos, { skipContentIfEditing: true })
+    })
     void requestSnapshot({ forceRefresh: false })
+    void requestTodos()
   }
 
   // Deterministic QA inspection hook
@@ -1856,6 +2915,15 @@
       state.panoSelected = null
       applySnapshot(snap)
     },
+    injectTodos: function (todos) {
+      applyTodos(todos)
+    },
+    setTab: function (tab) {
+      if (tab === 'tasks' || tab === 'todos' || tab === 'workspaces') {
+        state.activeTab = tab
+        render()
+      }
+    },
     setTheme: function (theme) {
       document.documentElement.classList.toggle('dark', theme === 'dark')
       appEl.dataset.theme = theme === 'dark' ? 'dark' : 'light'
@@ -1865,6 +2933,8 @@
         activeTab: state.activeTab,
         mode: state.snapshot ? state.snapshot.mode : null,
         taskGroupBy: state.taskGroupBy,
+        todoCount: state.todos.length,
+        todoOpenCount: state.todos.filter((t) => !t.completed).length,
         panoOpen: state.panoOpen
       }
     }

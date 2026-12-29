@@ -16,6 +16,10 @@
             <span>任务</span>
             <span class="mc-seg-num" id="navCountTasks">0</span>
           </button>
+          <button type="button" class="mc-seg-btn" role="tab" aria-selected="false" data-tab="todos">
+            <span>待办</span>
+            <span class="mc-seg-num" id="navCountTodos">0</span>
+          </button>
           <button type="button" class="mc-seg-btn" role="tab" aria-selected="false" data-tab="workspaces">
             <span>工作区</span>
             <span class="mc-seg-num" id="navCountWs">0</span>
@@ -70,6 +74,43 @@
       <div class="mc-proj-chips" id="projChipsWrap"></div>
     </div>
 
+    <!-- Persistent Todoist-style Quick Add Composer (IME-safe) -->
+    <div class="mc-todo-composer" id="todoComposer" style="display:none;">
+      <div class="mc-todo-compose-row">
+        <span class="mc-todo-compose-plus" aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <path d="M8 3.2v9.6M3.2 8h9.6" />
+          </svg>
+        </span>
+        <input class="mc-todo-compose-input" id="todoAddInput" type="text" maxlength="160" placeholder="添加待办…（回车快速创建）" aria-label="新建待办标题" />
+        <button type="button" class="mc-todo-meta-toggle" id="todoAddMetaBtn" title="设置优先级、截止日期与项目分类" aria-label="设置待办选项" aria-expanded="false">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2.5 4h11M2.5 8h11M2.5 12h7" />
+            <circle cx="11.5" cy="4" r="1.4" fill="currentColor" stroke="none" />
+            <circle cx="5.5" cy="8" r="1.4" fill="currentColor" stroke="none" />
+          </svg>
+        </button>
+        <button type="button" class="mc-btn-sm primary mc-todo-add-btn" id="todoAddBtn">添加</button>
+      </div>
+      <div class="mc-todo-compose-meta" id="todoAddMeta" hidden>
+        <div class="mc-todo-meta-group" role="group" aria-label="优先级">
+          <button type="button" class="mc-todo-opt-chip prio-high" data-compose-prio="high" aria-pressed="false">高优</button>
+          <button type="button" class="mc-todo-opt-chip prio-medium active" data-compose-prio="medium" aria-pressed="true">中</button>
+          <button type="button" class="mc-todo-opt-chip prio-low" data-compose-prio="low" aria-pressed="false">低</button>
+        </div>
+        <div class="mc-todo-meta-group" role="group" aria-label="截止日期">
+          <button type="button" class="mc-todo-opt-chip" data-compose-date="today" aria-pressed="false">今天</button>
+          <button type="button" class="mc-todo-opt-chip" data-compose-date="tomorrow" aria-pressed="false">明天</button>
+          <input type="date" class="mc-todo-date-input" id="todoAddDate" aria-label="指定截止日期" />
+          <button type="button" class="mc-todo-opt-chip" data-compose-date="clear" title="清除截止日期">无</button>
+        </div>
+        <div class="mc-todo-meta-group mc-todo-proj-row">
+          <select class="mc-todo-select" id="todoAddProjectSelect" aria-label="选择项目分类"></select>
+          <input type="text" class="mc-todo-proj-custom" id="todoAddProjectCustom" maxlength="64" placeholder="输入新分类名…" aria-label="新分类名称" hidden />
+        </div>
+      </div>
+    </div>
+
     <!-- Slim 1-Line Degraded Strip -->
     <div class="mc-degraded-strip" id="degradedStrip" style="display:none;">
       <span class="mc-degraded-text" id="degradedText">仅 L1 原生实时态（无 L2 流程连线）</span>
@@ -106,6 +147,7 @@
     <!-- Sidebar Toast -->
     <div class="mc-toast" id="mcToast" role="status" aria-live="polite">
       <span class="mc-toast-msg" id="mcToastMsg"></span>
+      <button type="button" class="mc-toast-action" id="mcToastAction" hidden></button>
     </div>
   </div>
 

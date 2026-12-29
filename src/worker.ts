@@ -28,8 +28,18 @@ import type {
   ChatArchiveMap,
   MissionControlSnapshot,
   PanelPreferences,
-  RadarChat
+  RadarChat,
+  TodoItem
 } from './protocol'
+import {
+  createTodoFromInput,
+  deleteTodoById,
+  normalizeTodos,
+  restoreTodoItem,
+  sortTodos,
+  STORAGE_TODOS_KEY,
+  updateTodoFromInput
+} from './todos'
 
 const STORAGE_CHAT_ARCHIVE_KEY = 'mc.chatArchive.v1'
 const DEFAULT_OBSIDIAN_PATH = ''
@@ -178,6 +188,32 @@ export function createWorkerActivation(deps: WorkerDeps = {}) {
     let lastOpenedHint: LastOpenedHint | null = null
     let chatArchives: ChatArchiveMap = {}
     let archiveQueue = Promise.resolve()
+    let todoItems: TodoItem[] = []
+    let todoQueue = Promise.resolve()
+
+    function queueTodoChange<T>(change: () => Promise<T>): Promise<T> {
+      const result = todoQueue.then(change)
+      todoQueue = result.then(() => undefined, () => undefined)
+      return result
+    }
+
+    async function loadTodos(): Promise<boolean> {
+      try {
+        todoItems = sortTodos(normalizeTodos(await orca.storage.get(STORAGE_TODOS_KEY), nowFn()))
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    function broadcastTodos(): void {
+      if (runtime.disposed) return
+      try {
+        orca.panels.post('todos.updated', sanitizeJsonValue(todoItems))
+      } catch {
+        // No open panel or rate-limited; ignore silently
+      }
+    }
 
     function computeFocusFingerprint(
       focus: ActiveViewFocus | null,
@@ -439,7 +475,7 @@ export function createWorkerActivation(deps: WorkerDeps = {}) {
       }, 280)
     }
 
-    await loadChatArchives()
+    await Promise.all([loadChatArchives(), loadTodos()])
 
     // Register Panel Request Handlers (every return value is strictly JSON-sanitized)
     runtime.disposables.push(
@@ -722,7 +758,84 @@ export function createWorkerActivation(deps: WorkerDeps = {}) {
             error: error instanceof Error ? error.message : String(error)
           })
         }
-      })
+      }),
+
+      orca.panels.handle('todo.list', async () => {
+        await queueTodoChange(loadTodos)
+        return sanitizeJsonValue({ ok: true, todos: todoItems })
+      }),
+
+      orca.panels.handle('todo.create', (input) => queueTodoChange(async () => {
+        if (!(await loadTodos())) {
+          return sanitizeJsonValue({ ok: false, todos: todoItems, error: '无法读取待办数据，请重试' })
+        }
+        const created = createTodoFromInput(todoItems, input ?? { title: '' }, nowFn())
+        if (!created.ok) {
+          return sanitizeJsonValue({ ok: false, todos: todoItems, error: created.error })
+        }
+        try {
+          await orca.storage.set(STORAGE_TODOS_KEY, created.todos)
+        } catch {
+          return sanitizeJsonValue({ ok: false, todos: todoItems, error: '无法保存待办，请重试' })
+        }
+        todoItems = created.todos
+        broadcastTodos()
+        return sanitizeJsonValue({ ok: true, todo: created.todo, todos: todoItems })
+      })),
+
+      orca.panels.handle('todo.update', (input) => queueTodoChange(async () => {
+        if (!(await loadTodos())) {
+          return sanitizeJsonValue({ ok: false, todos: todoItems, error: '无法读取待办数据，请重试' })
+        }
+        const updated = updateTodoFromInput(todoItems, input ?? { id: '' }, nowFn())
+        if (!updated.ok) {
+          return sanitizeJsonValue({ ok: false, todos: todoItems, error: updated.error })
+        }
+        try {
+          await orca.storage.set(STORAGE_TODOS_KEY, updated.todos)
+        } catch {
+          return sanitizeJsonValue({ ok: false, todos: todoItems, error: '无法保存待办改动，请重试' })
+        }
+        todoItems = updated.todos
+        broadcastTodos()
+        return sanitizeJsonValue({ ok: true, todo: updated.todo, todos: todoItems })
+      })),
+
+      orca.panels.handle('todo.delete', (input) => queueTodoChange(async () => {
+        if (!(await loadTodos())) {
+          return sanitizeJsonValue({ ok: false, todos: todoItems, error: '无法读取待办数据，请重试' })
+        }
+        const deleted = deleteTodoById(todoItems, input?.id)
+        if (!deleted.ok) {
+          return sanitizeJsonValue({ ok: false, todos: todoItems, error: deleted.error })
+        }
+        try {
+          await orca.storage.set(STORAGE_TODOS_KEY, deleted.todos)
+        } catch {
+          return sanitizeJsonValue({ ok: false, todos: todoItems, error: '无法删除待办，请重试' })
+        }
+        todoItems = deleted.todos
+        broadcastTodos()
+        return sanitizeJsonValue({ ok: true, deleted: deleted.deleted, todos: todoItems })
+      })),
+
+      orca.panels.handle('todo.restore', (input) => queueTodoChange(async () => {
+        if (!(await loadTodos())) {
+          return sanitizeJsonValue({ ok: false, todos: todoItems, error: '无法读取待办数据，请重试' })
+        }
+        const restored = restoreTodoItem(todoItems, input?.todo, nowFn())
+        if (!restored.ok) {
+          return sanitizeJsonValue({ ok: false, todos: todoItems, error: restored.error })
+        }
+        try {
+          await orca.storage.set(STORAGE_TODOS_KEY, restored.todos)
+        } catch {
+          return sanitizeJsonValue({ ok: false, todos: todoItems, error: '无法恢复待办，请重试' })
+        }
+        todoItems = restored.todos
+        broadcastTodos()
+        return sanitizeJsonValue({ ok: true, todo: restored.todo, todos: todoItems })
+      }))
     )
 
     // Register Commands
@@ -785,6 +898,10 @@ export function createWorkerActivation(deps: WorkerDeps = {}) {
       orca.storage.onDidChange((change) => {
         if (change.key === STORAGE_CHAT_ARCHIVE_KEY) {
           void queueArchiveChange(loadChatArchives).then(() => scheduleDebouncedRefresh(false))
+        } else if (change.key === STORAGE_TODOS_KEY) {
+          void queueTodoChange(loadTodos).then((ok) => {
+            if (ok) broadcastTodos()
+          })
         }
       })
     )

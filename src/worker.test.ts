@@ -786,4 +786,88 @@ describe('worker integration (v0.2.0)', () => {
     assert.equal(afterHint.currentOpen?.taskId, 'task-item-183')
     assert.deepEqual(worker.refusals, [])
   })
+
+  test('persists local todos across serialized CRUD + restore RPCs without polluting snapshot.tasks', async () => {
+    const cliRunner = new OrcaCliReadOnlyRunner({ binaryPath: '/mock/orca' })
+    cliRunner.collectAll = async () => ({
+      ok: true,
+      latencyMs: 0,
+      bots: [],
+      items: [],
+      chatsByBot: {}
+    })
+    const host = mockHost({
+      settings: { obsidianPlanPath: '', l2Enabled: false },
+      results: {
+        'workspace.list': createMockWorkspaces(),
+        'project.list': { projects: [], truncated: false },
+        'automation.list': { automations: [], truncated: false },
+        'workspace.readContext': null
+      }
+    })
+
+    worker = await mountWorker(
+      {
+        default: createWorkerActivation({
+          cliRunner,
+          now: () => 1798000000000,
+          enablePolling: false
+        }),
+        deactivate
+      },
+      { host }
+    )
+
+    const initialList = await worker.request('todo.list', {})
+    assertStrictJson(initialList)
+    assert.equal(initialList.ok, true)
+    assert.equal(initialList.todos.length, 0)
+
+    const [r1, r2] = await Promise.all([
+      worker.request('todo.create', {
+        title: '整理月度复盘',
+        priority: 'high',
+        dueDate: '2026-12-28',
+        project: 'WB',
+        subtasks: [{ title: '核对广告费' }]
+      }),
+      worker.request('todo.create', {
+        title: '买咖啡豆',
+        priority: 'low'
+      })
+    ])
+    assertStrictJson(r1)
+    assertStrictJson(r2)
+    assert.equal(r1.ok, true)
+    assert.equal(r2.ok, true)
+
+    const afterCreate = await worker.request('todo.list', {})
+    assert.equal(afterCreate.todos.length, 2)
+    assert.equal(afterCreate.todos[0].title, '整理月度复盘')
+
+    const snap = await worker.request('snapshot.get', {})
+    assert.equal(snap.tasks.length, 0)
+
+    const firstId = r1.todo!.id
+    const upd = await worker.request('todo.update', {
+      id: firstId,
+      completed: true,
+      note: '已完成初稿'
+    })
+    assertStrictJson(upd)
+    assert.equal(upd.ok, true)
+    assert.equal(upd.todo?.completed, true)
+    assert.equal(upd.todo?.note, '已完成初稿')
+
+    const del = await worker.request('todo.delete', { id: firstId })
+    assertStrictJson(del)
+    assert.equal(del.ok, true)
+    assert.equal(del.todos.length, 1)
+
+    const restored = await worker.request('todo.restore', { todo: del.deleted! })
+    assertStrictJson(restored)
+    assert.equal(restored.ok, true)
+    assert.equal(restored.todos.length, 2)
+    assert.deepEqual(worker.refusals, [])
+  })
 })
