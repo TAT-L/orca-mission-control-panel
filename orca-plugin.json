@@ -130,6 +130,9 @@
       "kind": "agent:read"
     },
     {
+      "kind": "agent:launch"
+    },
+    {
       "kind": "automation:read"
     },
     {

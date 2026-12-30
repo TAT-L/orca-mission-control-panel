@@ -415,8 +415,12 @@ describe('flow-builder', () => {
       true
     )
 
+    // Direct human <-> Bot Home chats are included; empty / setup / mail Home chats are excluded
+    assert.equal(isStandaloneShortTermChat({ id: 'c-home', title: 'Home', lastAsked: '推荐个咖啡机', lastActivityAt: recent, home: true }, knownBots, bound, now), true)
+    assert.equal(isStandaloneShortTermChat({ id: 'c-home-empty', title: 'Home', lastAsked: '', lastSaid: '', lastActivityAt: recent, home: true }, knownBots, bound, now), false)
+    assert.equal(isStandaloneShortTermChat({ id: 'c-home-setup', title: 'Home', lastAsked: 'Getting set up', lastSaid: '你好', lastActivityAt: recent, home: true }, knownBots, bound, now), false)
+    assert.equal(isStandaloneShortTermChat({ id: 'c-home-mail', title: 'Home', lastAsked: '──── From: ORCA:ITEMS', lastSaid: '收到', lastActivityAt: recent, home: true }, knownBots, bound, now), false)
     // Exclusions
-    assert.equal(isStandaloneShortTermChat({ id: 'c-home', title: 'Home', lastAsked: 'hi', lastActivityAt: recent, home: true }, knownBots, bound, now), false)
     assert.equal(isStandaloneShortTermChat({ id: 'c-closed', title: '旧问题', lastAsked: 'hi', lastActivityAt: recent, closed: true }, knownBots, bound, now), false)
     assert.equal(isStandaloneShortTermChat({ id: 'bot-group-member-123', title: '网关开发', lastAsked: 'hi', lastActivityAt: recent }, knownBots, bound, now), false)
     assert.equal(isStandaloneShortTermChat({ id: 'c-empty', title: '空会话', lastAsked: '', lastSaid: '', lastActivityAt: recent }, knownBots, bound, now), false)
@@ -685,7 +689,9 @@ describe('flow-builder', () => {
     const archivedChats = chatTasks.filter((t) => t.status === 'done')
     assert.equal(activeChats.length, MAX_ACTIVE_CHAT_TASKS)
     assert.equal(archivedChats.length, MAX_ARCHIVED_CHAT_TASKS)
-    assert.equal(activeChats[0]?.chatId, 'human-active-34')
+    assert.equal(activeChats[0]?.chatId, 'real-home')
+    assert.equal(activeChats[0]?.title, 'hi')
+    assert.equal(activeChats[1]?.chatId, 'human-active-34')
     assert.equal(archivedChats[0]?.chatId, 'human-arch-9')
     // Single source of truth metrics hold
     assert.equal(snap.metrics.total, snap.metrics.decision + snap.metrics.running + snap.metrics.done)

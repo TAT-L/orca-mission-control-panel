@@ -328,14 +328,16 @@ export function isStandaloneShortTermChat(
   automationNames: ReadonlySet<string> = new Set()
 ): boolean {
   if (!chat || !chat.id) return false
-  if (chat.closed === true || chat.home === true) return false
-  if (isHistoricalHomeTitle(chat.title)) return false
+  if (chat.closed === true) return false
+  // Include real active human <-> Bot Home chats; still exclude rotated historical Home chats.
+  if (chat.home !== true && isHistoricalHomeTitle(chat.title)) return false
   if (chat.id.startsWith('bot-group-member-')) return false
   if (itemBoundChatIds.has(chat.id)) return false
 
   const asked = (chat.lastAsked || '').trim()
   const said = (chat.lastSaid || '').trim()
   if (!asked && !said) return false
+  if (chat.home === true && /^getting set up$/i.test(asked)) return false
 
   // Exclude bot-to-bot handoff sub-chats (including renamed agent-mail chats with replies)
   // and Orca dispatched-worker sub-sessions (already represented by their parent Bot Item)
@@ -3282,10 +3284,12 @@ export function buildMissionControlSnapshot(inputs: SnapshotInputs): MissionCont
         const isArchived = isChatArchived(archiveEntry, lastAt, liveInfo?.liveState)
         const rawTitle = (ch.title || '').trim()
         const primaryAsk = (ch.lastAsked || '').trim()
+        const firstAskLine = primaryAsk.split(/\r?\n/).map((l) => l.trim()).find(Boolean) || ''
         const rawSaid = (ch.lastSaid || '').trim()
-        const cleanTitle = trimSnippet(rawTitle || primaryAsk || '未命名对话', 68)
+        const effectiveTitle = ch.home === true && isHistoricalHomeTitle(rawTitle) ? '' : rawTitle
+        const cleanTitle = trimSnippet(effectiveTitle || firstAskLine || `${bot.name} 对话`, 68)
         // Only match project from title and the user's question (ignore AI reply disclaimers unless both are empty)
-        const matchFallback = rawTitle || primaryAsk ? [primaryAsk] : [rawSaid]
+        const matchFallback = effectiveTitle || primaryAsk ? [primaryAsk] : [rawSaid]
         const matchedProject = matchKnownProject(cleanTitle, matchFallback, extraProjectNames, aliasRules)
         const categoryKind: TaskCategoryKind = matchedProject ? 'project' : 'question'
         const project = matchedProject || '独立提问'

@@ -32,12 +32,14 @@ import type {
   TodoItem
 } from './protocol'
 import {
+  assignTaskToTodo,
   createTodoFromInput,
   deleteTodoById,
   normalizeTodos,
   restoreTodoItem,
   sortTodos,
   STORAGE_TODOS_KEY,
+  unlinkTaskFromTodo,
   updateTodoFromInput
 } from './todos'
 
@@ -835,7 +837,178 @@ export function createWorkerActivation(deps: WorkerDeps = {}) {
         todoItems = restored.todos
         broadcastTodos()
         return sanitizeJsonValue({ ok: true, todo: restored.todo, todos: todoItems })
-      }))
+      })),
+
+      orca.panels.handle('todo.assignTask', (input) => queueTodoChange(async () => {
+        if (!(await loadTodos())) {
+          return sanitizeJsonValue({ ok: false, todos: todoItems, error: '无法读取待办数据，请重试' })
+        }
+        const assigned = assignTaskToTodo(
+          todoItems,
+          input?.todoId ?? null,
+          input?.task ?? { taskId: '', title: '' },
+          nowFn()
+        )
+        if (!assigned.ok) {
+          return sanitizeJsonValue({ ok: false, todos: todoItems, error: assigned.error })
+        }
+        try {
+          await orca.storage.set(STORAGE_TODOS_KEY, assigned.todos)
+        } catch {
+          return sanitizeJsonValue({ ok: false, todos: todoItems, error: '无法保存关联关系，请重试' })
+        }
+        todoItems = assigned.todos
+        broadcastTodos()
+        return sanitizeJsonValue({ ok: true, todo: assigned.todo, todos: todoItems })
+      })),
+
+      orca.panels.handle('todo.unlinkTask', (input) => queueTodoChange(async () => {
+        if (!(await loadTodos())) {
+          return sanitizeJsonValue({ ok: false, todos: todoItems, error: '无法读取待办数据，请重试' })
+        }
+        const unlinked = unlinkTaskFromTodo(todoItems, input?.todoId, input?.taskId, nowFn())
+        if (!unlinked.ok) {
+          return sanitizeJsonValue({ ok: false, todos: todoItems, error: unlinked.error })
+        }
+        try {
+          await orca.storage.set(STORAGE_TODOS_KEY, unlinked.todos)
+        } catch {
+          return sanitizeJsonValue({ ok: false, todos: todoItems, error: '无法解除关联，请重试' })
+        }
+        todoItems = unlinked.todos
+        broadcastTodos()
+        return sanitizeJsonValue({ ok: true, todo: unlinked.todo, todos: todoItems })
+      })),
+
+      orca.panels.handle('agent.installed', async () => {
+        try {
+          const agents = await cliRunner.listInstalledAgents()
+          return sanitizeJsonValue({ ok: true, agents })
+        } catch (error) {
+          return sanitizeJsonValue({
+            ok: false,
+            agents: [],
+            error: error instanceof Error ? error.message : String(error)
+          })
+        }
+      }),
+
+      orca.panels.handle('todo.launchTask', async (input) => {
+        const todoId = typeof input?.todoId === 'string' ? input.todoId.trim() : ''
+        const workspaceId = typeof input?.workspaceId === 'string' ? input.workspaceId.trim() : ''
+        const worktreeId = typeof input?.worktreeId === 'string' && input.worktreeId.trim()
+          ? input.worktreeId.trim()
+          : workspaceId
+        const agent = typeof input?.agent === 'string' ? input.agent.trim() : ''
+        if (!todoId || !worktreeId || !agent) {
+          return sanitizeJsonValue({ ok: false, todos: todoItems, error: '请选择目标工作区与 Agent' })
+        }
+        const loaded = await queueTodoChange(loadTodos)
+        if (!loaded) {
+          return sanitizeJsonValue({ ok: false, todos: todoItems, error: '无法读取待办数据，请重试' })
+        }
+        const todo = todoItems.find((t) => t.id === todoId)
+        if (!todo) {
+          return sanitizeJsonValue({ ok: false, todos: todoItems, error: '未找到该待办，可能已被删除' })
+        }
+        const customPrompt = typeof input?.prompt === 'string' ? input.prompt.trim() : ''
+        const promptLines: string[] = []
+        if (customPrompt) {
+          promptLines.push(customPrompt)
+        } else {
+          promptLines.push(`待办任务：${todo.title}`)
+          if (todo.note) promptLines.push(`备注：${todo.note}`)
+          const openSubs = (todo.subtasks || []).filter((s) => !s.done)
+          if (openSubs.length > 0) {
+            promptLines.push(`待完成子步骤：\n${openSubs.map((s) => `- ${s.title}`).join('\n')}`)
+          }
+        }
+        const taskTitle = (typeof input?.title === 'string' && input.title.trim()) || customPrompt || todo.title
+
+        let launchRes
+        try {
+          launchRes = await cliRunner.launchAgentChat({
+            agent,
+            worktreeId,
+            prompt: promptLines.join('\n\n'),
+            focus: input?.focus !== false
+          })
+        } catch (error) {
+          return sanitizeJsonValue({
+            ok: false,
+            todos: todoItems,
+            error: error instanceof Error ? error.message : String(error)
+          })
+        }
+
+        if (!launchRes.sessionId) {
+          void refreshSnapshot({ forceL2: true, broadcast: true })
+          return sanitizeJsonValue({
+            ok: true,
+            todo,
+            todos: todoItems,
+            linkedTask: null,
+            sessionId: null,
+            terminalId: launchRes.terminalId,
+            outcomeKind: launchRes.outcomeKind,
+            error: '已启动新任务，但未获取到会话 ID，可稍后在任务卡片手动归属到此待办'
+          })
+        }
+
+        const wsMeta = latestSnapshot?.groupsAndTrees?.find(
+          (w) => w.id === workspaceId || w.workspaceId === workspaceId || w.id === worktreeId || w.workspaceId === worktreeId
+        )
+        const taskId = `task-project-${launchRes.sessionId}`
+        const linkedInput = {
+          taskId,
+          title: taskTitle.slice(0, 160),
+          sourceType: 'chat' as const,
+          project: todo.project || wsMeta?.name || '',
+          owner: agent,
+          sessionId: launchRes.sessionId,
+          workspaceId,
+          worktreeId,
+          chatKind: 'project' as const
+        }
+
+        const assigned = await queueTodoChange(async () => {
+          if (!(await loadTodos())) {
+            return { ok: false as const, todos: todoItems, error: '无法读取待办数据' }
+          }
+          const res = assignTaskToTodo(todoItems, todoId, linkedInput, nowFn())
+          if (!res.ok) return res
+          try {
+            await orca.storage.set(STORAGE_TODOS_KEY, res.todos)
+          } catch {
+            return { ok: false as const, todos: todoItems, error: '任务已启动，但关联关系保存失败' }
+          }
+          todoItems = res.todos
+          broadcastTodos()
+          return res
+        })
+
+        void refreshSnapshot({ forceL2: true, broadcast: true })
+        if (!assigned.ok) {
+          return sanitizeJsonValue({
+            ok: false,
+            todos: todoItems,
+            sessionId: launchRes.sessionId,
+            terminalId: launchRes.terminalId,
+            outcomeKind: launchRes.outcomeKind,
+            error: assigned.error
+          })
+        }
+        const linkedTask = assigned.todo?.linkedTasks?.find((lt) => lt.taskId === taskId) ?? null
+        return sanitizeJsonValue({
+          ok: true,
+          todo: assigned.todo,
+          todos: todoItems,
+          linkedTask,
+          sessionId: launchRes.sessionId,
+          terminalId: launchRes.terminalId,
+          outcomeKind: launchRes.outcomeKind
+        })
+      })
     )
 
     // Register Commands

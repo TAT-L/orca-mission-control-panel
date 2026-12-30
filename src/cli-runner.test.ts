@@ -353,4 +353,72 @@ describe('cli-runner', () => {
     await assert.rejects(() => runner.openBotChat('--bad', '个人助理Bot'))
     await assert.rejects(() => runner.openBotChat('122e6f88', '--bad-bot'))
   })
+
+  test('validates agent installed/launch allowlist and parses launched chat sessionId', async () => {
+    const calls: string[][] = []
+    const runner = new OrcaCliReadOnlyRunner({
+      binaryPath: '/mock/orca',
+      execImpl: async (_file, args) => {
+        calls.push([...args])
+        if (args[0] === 'agent' && args[1] === 'installed') {
+          return {
+            stdout: JSON.stringify({
+              ok: true,
+              result: {
+                agents: [
+                  { id: 'antigravity', name: 'Antigravity', default: true },
+                  { id: 'codex', name: 'Codex', default: false }
+                ]
+              }
+            }),
+            stderr: ''
+          }
+        }
+        return {
+          stdout: JSON.stringify({
+            ok: true,
+            result: {
+              outcome: { kind: 'chat', sessionId: 'orca_session_id:11111111-2222-3333-4444-555555555555' }
+            }
+          }),
+          stderr: ''
+        }
+      }
+    })
+
+    const agents = await runner.listInstalledAgents()
+    assert.equal(agents.length, 2)
+    assert.equal(agents[0].default, true)
+
+    const launched = await runner.launchAgentChat({
+      agent: 'antigravity',
+      worktreeId: 'repo::/tmp/dudan-v1',
+      prompt: '检查退货同步日志',
+      focus: true
+    })
+    assert.equal(launched.sessionId, '11111111-2222-3333-4444-555555555555')
+    assert.equal(launched.outcomeKind, 'chat')
+    assert.deepEqual(calls[1], [
+      'agent',
+      'launch',
+      '--agent',
+      'antigravity',
+      '--worktree',
+      'id:repo::/tmp/dudan-v1',
+      '--surface',
+      'chat',
+      '--prompt',
+      '检查退货同步日志',
+      '--focus',
+      '--json'
+    ])
+
+    await assert.rejects(() =>
+      runner.launchAgentChat({ agent: '--bad', worktreeId: 'repo::/tmp/x' })
+    )
+    assert.equal(
+      isAllowedReadOnlyArgs(['agent', 'launch', '--agent', 'codex', '--worktree', 'id:x', '--evil', '1', '--json']),
+      false
+    )
+  })
 })
