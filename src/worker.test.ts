@@ -870,4 +870,91 @@ describe('worker integration (v0.2.0)', () => {
     assert.equal(restored.todos.length, 2)
     assert.deepEqual(worker.refusals, [])
   })
+
+  test('supports 1:N todo task linking, agent.installed, and todo.launchTask auto-association', async () => {
+    const cliRunner = new OrcaCliReadOnlyRunner({ binaryPath: '/mock/orca' })
+    cliRunner.collectAll = async () => ({
+      ok: true,
+      latencyMs: 0,
+      bots: [],
+      items: [],
+      chatsByBot: {}
+    })
+    cliRunner.listInstalledAgents = async () => [
+      { id: 'antigravity', name: 'Antigravity', default: true }
+    ]
+    cliRunner.launchAgentChat = async () => ({
+      sessionId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+      terminalId: null,
+      outcomeKind: 'chat',
+      raw: {}
+    })
+
+    const host = mockHost({
+      settings: { obsidianPlanPath: '', l2Enabled: false },
+      results: {
+        'workspace.list': createMockWorkspaces(),
+        'project.list': { projects: [], truncated: false },
+        'automation.list': { automations: [], truncated: false },
+        'workspace.readContext': null
+      }
+    })
+
+    worker = await mountWorker(
+      {
+        default: createWorkerActivation({
+          cliRunner,
+          now: () => 1798000000000,
+          enablePolling: false
+        }),
+        deactivate
+      },
+      { host }
+    )
+
+    const tA = await worker.request('todo.create', { title: '待办 A', project: 'dudan-v1' })
+    const tB = await worker.request('todo.create', { title: '待办 B', project: 'WB' })
+    assert.equal(tA.ok, true)
+    assert.equal(tB.ok, true)
+
+    const agentsRes = await worker.request('agent.installed', {})
+    assertStrictJson(agentsRes)
+    assert.equal(agentsRes.ok, true)
+    assert.equal(agentsRes.agents[0].id, 'antigravity')
+
+    const launched = await worker.request('todo.launchTask', {
+      todoId: tA.todo!.id,
+      workspaceId: 'repo::/tmp/dudan-v1',
+      agent: 'antigravity',
+      prompt: '排查同步异常'
+    })
+    assertStrictJson(launched)
+    assert.equal(launched.ok, true)
+    assert.equal(launched.sessionId, 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee')
+    assert.equal(launched.todo?.linkedTasks.length, 1)
+    assert.equal(launched.todo?.linkedTasks[0].taskId, 'task-project-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee')
+
+    // Move launched task to todo B (1:N invariant)
+    const moved = await worker.request('todo.assignTask', {
+      todoId: tB.todo!.id,
+      task: {
+        taskId: 'task-project-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+        title: '排查同步异常',
+        sessionId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+      }
+    })
+    assertStrictJson(moved)
+    assert.equal(moved.ok, true)
+    assert.equal(moved.todos.find((t) => t.id === tA.todo!.id)?.linkedTasks.length, 0)
+    assert.equal(moved.todos.find((t) => t.id === tB.todo!.id)?.linkedTasks.length, 1)
+
+    const unlinked = await worker.request('todo.unlinkTask', {
+      todoId: tB.todo!.id,
+      taskId: 'task-project-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+    })
+    assertStrictJson(unlinked)
+    assert.equal(unlinked.ok, true)
+    assert.equal(unlinked.todo?.linkedTasks.length, 0)
+    assert.deepEqual(worker.refusals, [])
+  })
 })

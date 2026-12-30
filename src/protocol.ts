@@ -314,6 +314,52 @@ export type TodoSubtask = {
   done: boolean
 }
 
+export type TodoLinkedTask = {
+  taskId: string
+  title: string
+  sourceType?: TaskSourceType
+  project?: string
+  owner?: string
+  linkedAt: number
+  chatId?: string | null
+  sessionId?: string | null
+  workspaceId?: string | null
+  worktreeId?: string | null
+  botName?: string | null
+  chatKind?: 'bot' | 'project'
+}
+
+export type TodoLinkedTaskInput = {
+  taskId: string
+  title: string
+  sourceType?: TaskSourceType
+  project?: string
+  owner?: string
+  chatId?: string | null
+  sessionId?: string | null
+  workspaceId?: string | null
+  worktreeId?: string | null
+  botName?: string | null
+  chatKind?: 'bot' | 'project'
+}
+
+export type InstalledAgentSummary = {
+  id: string
+  name: string
+  default: boolean
+}
+
+export type TodoLaunchTaskResult = {
+  ok: boolean
+  todo?: TodoItem | null
+  todos: TodoItem[]
+  linkedTask?: TodoLinkedTask | null
+  sessionId?: string | null
+  terminalId?: string | null
+  outcomeKind?: string | null
+  error?: string
+}
+
 export type TodoItem = {
   id: string
   title: string
@@ -323,6 +369,7 @@ export type TodoItem = {
   project: string
   note: string
   subtasks: TodoSubtask[]
+  linkedTasks: TodoLinkedTask[]
   createdAt: number
   updatedAt: number
   completedAt: number | null
@@ -335,6 +382,7 @@ export type TodoCreateInput = {
   project?: string
   note?: string
   subtasks?: { id?: string; title: string; done?: boolean }[]
+  linkedTasks?: TodoLinkedTaskInput[]
 }
 
 export type TodoUpdateInput = {
@@ -346,6 +394,7 @@ export type TodoUpdateInput = {
   note?: string
   completed?: boolean
   subtasks?: { id?: string; title: string; done?: boolean }[]
+  linkedTasks?: TodoLinkedTaskInput[]
 }
 
 export type TodoMutationResult = {
@@ -418,6 +467,30 @@ declare module 'orca' {
     'todo.restore': {
       input: { todo: TodoItem }
       output: TodoMutationResult
+    }
+    'todo.assignTask': {
+      input: { todoId: string | null; task: TodoLinkedTaskInput }
+      output: TodoMutationResult
+    }
+    'todo.unlinkTask': {
+      input: { todoId: string; taskId: string }
+      output: TodoMutationResult
+    }
+    'agent.installed': {
+      input: Record<string, never> | undefined
+      output: { ok: boolean; agents: InstalledAgentSummary[]; error?: string }
+    }
+    'todo.launchTask': {
+      input: {
+        todoId: string
+        workspaceId: string
+        worktreeId?: string | null
+        agent: string
+        title?: string
+        prompt?: string
+        focus?: boolean
+      }
+      output: TodoLaunchTaskResult
     }
   }
 

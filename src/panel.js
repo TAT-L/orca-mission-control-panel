@@ -3,8 +3,8 @@
 
   const appEl = document.getElementById('mcApp')
   const statusStripEl = document.getElementById('statusStrip')
-  const groupToggleEl = document.getElementById('toggleGroupBtn')
-  const groupLabelEl = document.getElementById('groupLabel')
+  const taskViewSegEl = document.getElementById('taskViewSeg')
+  const toggleComposerBtnEl = document.getElementById('toggleComposerBtn')
   const filterSummaryEl = document.getElementById('filterSummary')
   const panoStatusFiltersEl = document.getElementById('panoStatusFilters')
   const filterDrawerEl = document.getElementById('filterDrawer')
@@ -22,16 +22,10 @@
   const refreshBtnEl = document.getElementById('refreshBtn')
   const retryL2BtnEl = document.getElementById('retryL2Btn')
   const navCountTasksEl = document.getElementById('navCountTasks')
-  const navCountTodosEl = document.getElementById('navCountTodos')
   const navCountWsEl = document.getElementById('navCountWs')
   const todoComposerEl = document.getElementById('todoComposer')
   const todoAddInputEl = document.getElementById('todoAddInput')
-  const todoAddMetaBtnEl = document.getElementById('todoAddMetaBtn')
   const todoAddBtnEl = document.getElementById('todoAddBtn')
-  const todoAddMetaEl = document.getElementById('todoAddMeta')
-  const todoAddDateEl = document.getElementById('todoAddDate')
-  const todoAddProjectSelectEl = document.getElementById('todoAddProjectSelect')
-  const todoAddProjectCustomEl = document.getElementById('todoAddProjectCustom')
   const panoOverlayEl = document.getElementById('panoOverlay')
   const panoCanvasEl = document.getElementById('panoCanvas')
   const panoFootEl = document.getElementById('panoFoot')
@@ -46,7 +40,7 @@
     loading: false,
     activeTab: 'tasks', // tasks | todos | workspaces
     taskFilter: 'all', // all | TaskReplyState
-    taskGroupBy: 'status', // status | project
+    taskGroupBy: 'todo', // todo | status | project
     userOverrodeGroupBy: false,
     projectFilter: 'all',
     searchOpen: false,
@@ -63,9 +57,10 @@
     projectOpenRegistry: new Map(),
     todos: [],
     todosLoaded: false,
-    todoFilter: 'open', // open | today | overdue | high | done
+    todoFilter: 'open', // open | today | overdue | high | unassigned | done
     todoGroupBy: 'date', // date | project
     todoProjectFilter: 'all', // all | __inbox__ | <projectName>
+    todoComposerOpen: false,
     todoComposerMetaOpen: false,
     todoComposePriority: 'medium',
     todoComposeDueDate: '',
@@ -76,6 +71,20 @@
     todoDraft: null, // { id, title, priority, dueDate, project, customProjectMode, note }
     todoSubtaskInput: '',
     todoSaving: false,
+    installedAgents: [],
+    installedAgentsLoaded: false,
+    todoLinkPickerId: null,
+    todoLinkSearch: '',
+    todoLaunchId: null,
+    todoLaunchWorkspaceId: '',
+    todoLaunchAgent: '',
+    todoLaunchPrompt: '',
+    todoLaunching: false,
+    taskTodoPickerId: null,
+    taskTodoSearch: '',
+    pickerNewTodoTitle: '',
+    draggingTaskId: null,
+    lastDragEndAt: 0,
     panoOpen: false,
     panoFilter: 'all',
     panoZoom: 100,
@@ -218,38 +227,18 @@
     todoAddProjectCustomEl.hidden = !state.todoComposeCustomMode
   }
 
+  function isTodoViewActive() {
+    return state.activeTab === 'tasks' && state.taskGroupBy === 'todo'
+  }
+
   function syncComposerMetaUI() {
     if (!todoComposerEl) return
-    const show = state.activeTab === 'todos'
+    const show = state.activeTab === 'tasks' && (state.taskGroupBy === 'todo' || state.todoComposerOpen)
     todoComposerEl.style.display = show ? 'flex' : 'none'
-    if (!show) return
-    todoAddMetaEl.hidden = !state.todoComposerMetaOpen
-    todoAddMetaBtnEl.setAttribute('aria-expanded', String(state.todoComposerMetaOpen))
-    const hasMeta =
-      state.todoComposePriority !== 'medium' ||
-      Boolean(state.todoComposeDueDate) ||
-      Boolean(state.todoComposeProject) ||
-      state.todoComposeCustomMode
-    todoAddMetaBtnEl.classList.toggle('has-meta', hasMeta)
-    todoComposerEl.querySelectorAll('[data-compose-prio]').forEach((btn) => {
-      const active = btn.dataset.composePrio === state.todoComposePriority
-      btn.classList.toggle('active', active)
-      btn.setAttribute('aria-pressed', String(active))
-    })
-    const today = formatLocalIsoDate(0)
-    const tomorrow = formatLocalIsoDate(1)
-    todoComposerEl.querySelectorAll('[data-compose-date]').forEach((btn) => {
-      const kind = btn.dataset.composeDate
-      const active =
-        (kind === 'today' && state.todoComposeDueDate === today) ||
-        (kind === 'tomorrow' && state.todoComposeDueDate === tomorrow)
-      btn.classList.toggle('active', active)
-      btn.setAttribute('aria-pressed', String(active))
-    })
-    if (todoAddDateEl.value !== state.todoComposeDueDate) {
-      todoAddDateEl.value = state.todoComposeDueDate
+    if (toggleComposerBtnEl) {
+      toggleComposerBtnEl.setAttribute('aria-expanded', String(show))
+      toggleComposerBtnEl.classList.toggle('active', state.todoComposerOpen && state.taskGroupBy !== 'todo')
     }
-    syncComposerProjectOptions()
   }
 
   function isTodoEditorFocused() {
@@ -268,19 +257,13 @@
       state.todoDraft = null
       state.todoSubtaskInput = ''
     }
-    if (options && options.skipContentIfEditing && isTodoEditorFocused() && state.activeTab === 'todos') {
-      const openCount = state.todos.filter((t) => !t.completed).length
-      if (navCountTodosEl) navCountTodosEl.textContent = String(openCount)
+    if (options && options.skipContentIfEditing && isTodoEditorFocused() && isTodoViewActive()) {
       return
     }
     if (state.snapshot) render()
-    else {
-      const openCount = state.todos.filter((t) => !t.completed).length
-      if (navCountTodosEl) navCountTodosEl.textContent = String(openCount)
-      if (state.activeTab === 'todos') {
-        syncComposerMetaUI()
-        renderContentOnly()
-      }
+    else if (isTodoViewActive()) {
+      syncComposerMetaUI()
+      renderContentOnly()
     }
   }
 
@@ -309,38 +292,24 @@
       todoAddInputEl.focus()
       return
     }
-    const project = state.todoComposeCustomMode
-      ? String(todoAddProjectCustomEl.value || '').replace(/\s+/g, ' ').trim().slice(0, 64)
-      : state.todoComposeProject
-    const payload = {
-      title,
-      priority: state.todoComposePriority,
-      dueDate: state.todoComposeDueDate || null,
-      project: project || '',
-      note: '',
-      subtasks: []
-    }
+    const payload = { title }
     if (!hasOrcaBridge()) {
       const now = Date.now()
       const item = {
         id: makeLocalId('todo'),
         title: payload.title,
         completed: false,
-        priority: payload.priority,
-        dueDate: payload.dueDate,
-        project: payload.project,
+        priority: 'medium',
+        dueDate: null,
+        project: '',
         note: '',
         subtasks: [],
+        linkedTasks: [],
         createdAt: now,
         updatedAt: now,
         completedAt: null
       }
       todoAddInputEl.value = ''
-      todoAddProjectCustomEl.value = ''
-      if (state.todoComposeCustomMode && payload.project) {
-        state.todoComposeProject = payload.project
-        state.todoComposeCustomMode = false
-      }
       applyTodos([item, ...state.todos])
       showToast('已添加待办（预览模式）')
       return
@@ -350,11 +319,6 @@
       const res = await window.orca.plugin.request('todo.create', payload)
       if (res && res.ok) {
         todoAddInputEl.value = ''
-        if (state.todoComposeCustomMode && payload.project) {
-          state.todoComposeProject = payload.project
-          state.todoComposeCustomMode = false
-          todoAddProjectCustomEl.value = ''
-        }
         applyTodos(res.todos)
         showToast('已添加待办：' + title.slice(0, 24))
         todoAddInputEl.focus()
@@ -481,6 +445,10 @@
       note: todo.note || ''
     }
     state.todoSubtaskInput = ''
+    state.todoLinkPickerId = null
+    state.todoLinkSearch = ''
+    state.todoLaunchId = null
+    state.todoLaunchPrompt = ''
     renderContentOnly()
   }
 
@@ -488,7 +456,390 @@
     state.todoExpandedId = null
     state.todoDraft = null
     state.todoSubtaskInput = ''
+    state.todoLinkPickerId = null
+    state.todoLinkSearch = ''
+    state.todoLaunchId = null
+    state.todoLaunchPrompt = ''
     renderContentOnly()
+  }
+
+  // ===== Todo <-> Task (1:N) Linking & Launching Helpers =====
+  function buildTaskToTodoMap() {
+    const map = new Map()
+    for (const todo of state.todos || []) {
+      const links = Array.isArray(todo.linkedTasks) ? todo.linkedTasks : []
+      for (const lt of links) {
+        if (lt && lt.taskId && !map.has(lt.taskId)) {
+          map.set(lt.taskId, todo)
+        }
+      }
+    }
+    return map
+  }
+
+  function buildLiveTaskMap() {
+    const map = new Map()
+    const tasks = state.snapshot && Array.isArray(state.snapshot.tasks) ? state.snapshot.tasks : []
+    for (const t of tasks) {
+      if (t && t.id) map.set(t.id, t)
+    }
+    return map
+  }
+
+  function buildTodoLinkedTaskInput(task) {
+    const target = task.target || {}
+    return {
+      taskId: task.id,
+      title: String(task.title || task.id).slice(0, 160),
+      sourceType: task.sourceType || undefined,
+      project: task.project || undefined,
+      owner: task.owner || undefined,
+      chatId: task.chatId || target.chatId || null,
+      sessionId: target.sessionId || null,
+      workspaceId: target.workspaceId || null,
+      worktreeId: target.worktreeId || null,
+      botName: target.botName || null,
+      chatKind: task.chatKind || (isProjectChatTask(task) ? 'project' : target.chatId ? 'bot' : undefined)
+    }
+  }
+
+  function linkedTaskStatusMeta(liveTask) {
+    if (!liveTask) return { cls: 'offline', label: '历史' }
+    const rs = liveTask.replyState || ''
+    if (rs === 'needs_human') return { cls: 'decision', label: '待处理' }
+    if (rs === 'ai_working') return { cls: 'working', label: '执行中' }
+    if (rs === 'replied_unread') return { cls: 'unread', label: '新回复' }
+    if (rs === 'interrupted') return { cls: 'decision', label: '中断' }
+    if (rs === 'completed') return { cls: 'done', label: '已完成' }
+    if (rs === 'replied') return { cls: 'replied', label: '已回复' }
+    return { cls: 'waiting', label: '等待中' }
+  }
+
+  function openLinkedTaskFromTodo(link) {
+    if (!link || !link.taskId) return
+    const liveTask = buildLiveTaskMap().get(link.taskId)
+    if (liveTask) {
+      if (isProjectChatTask(liveTask)) {
+        void executeProjectChatOpen({
+          workspaceId: liveTask.target && liveTask.target.workspaceId,
+          worktreeId: liveTask.target && liveTask.target.worktreeId,
+          sessionId: liveTask.target && liveTask.target.sessionId,
+          terminalId: liveTask.target && liveTask.target.terminalId,
+          taskId: liveTask.id
+        })
+      } else if (liveTask.target) {
+        void executeOrcaJump(liveTask.target, liveTask.id)
+      }
+      return
+    }
+    if (link.chatKind === 'project' || (link.sessionId && !link.botName)) {
+      if (!link.workspaceId && !link.worktreeId) {
+        showToast('此历史任务缺少工作区信息，请先刷新任务列表')
+        return
+      }
+      void executeProjectChatOpen({
+        workspaceId: link.workspaceId || null,
+        worktreeId: link.worktreeId || link.workspaceId || null,
+        sessionId: link.sessionId || null,
+        terminalId: link.sessionId ? `orca_session_id:${link.sessionId}` : null,
+        taskId: link.taskId
+      })
+      return
+    }
+    if (link.chatId || link.workspaceId || link.botName) {
+      void executeOrcaJump(
+        {
+          label: link.title,
+          workspaceId: link.workspaceId || null,
+          botName: link.botName || null,
+          chatId: link.chatId || null,
+          chatTitle: link.title
+        },
+        link.taskId
+      )
+      return
+    }
+    showToast('当前列表中未找到该任务，可能已归档或超出显示上限')
+  }
+
+  function jumpToTodoFromTask(todoId) {
+    const todo = state.todos.find((t) => t.id === todoId)
+    if (!todo) return
+    state.activeTab = 'tasks'
+    state.taskGroupBy = 'todo'
+    state.userOverrodeGroupBy = true
+    state.todoFilter = todo.completed ? 'done' : 'open'
+    if (
+      state.todoProjectFilter !== 'all' &&
+      ((state.todoProjectFilter === TODO_INBOX_KEY && todo.project) ||
+        (state.todoProjectFilter !== TODO_INBOX_KEY && todo.project !== state.todoProjectFilter))
+    ) {
+      state.todoProjectFilter = 'all'
+    }
+    openTodoDrawer(todo)
+    render()
+    const el = sbContentEl.querySelector(`[data-todo-id="${todoId}"]`)
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    }
+  }
+
+  async function createTodoAndAssignTask(rawTitle, task) {
+    const title = String(rawTitle || '').replace(/\s+/g, ' ').trim().slice(0, 160)
+    if (!title) {
+      showToast('请输入新待办名称')
+      return false
+    }
+    const taskInput = task && task.taskId ? task : buildTodoLinkedTaskInput(task)
+    if (!taskInput || !taskInput.taskId) return false
+    const proj = taskInput.project && !['独立提问', '通用任务'].includes(taskInput.project) ? taskInput.project : ''
+    if (!hasOrcaBridge()) {
+      const now = Date.now()
+      const newTodo = {
+        id: makeLocalId('todo'),
+        title,
+        completed: false,
+        priority: 'medium',
+        dueDate: null,
+        project: proj,
+        note: '',
+        subtasks: [],
+        linkedTasks: [{ ...taskInput, linkedAt: now }],
+        createdAt: now,
+        updatedAt: now,
+        completedAt: null
+      }
+      const cleaned = state.todos.map((item) => ({
+        ...item,
+        linkedTasks: (item.linkedTasks || []).filter((lt) => lt.taskId !== taskInput.taskId)
+      }))
+      state.taskTodoPickerId = null
+      state.taskTodoSearch = ''
+      state.pickerNewTodoTitle = ''
+      applyTodos([newTodo, ...cleaned])
+      showToast(`已新建待办「${title.slice(0, 14)}」并归属`)
+      return true
+    }
+    try {
+      const res = await window.orca.plugin.request('todo.create', {
+        title,
+        priority: 'medium',
+        project: proj,
+        linkedTasks: [taskInput]
+      })
+      if (res && res.ok) {
+        state.taskTodoPickerId = null
+        state.taskTodoSearch = ''
+        state.pickerNewTodoTitle = ''
+        applyTodos(res.todos)
+        renderContentOnly()
+        showToast(`已新建待办「${title.slice(0, 14)}」并归属`)
+        return true
+      }
+      showToast((res && res.error) || '新建并归属失败')
+      return false
+    } catch (err) {
+      showToast('新建并归属失败：' + (err && err.message ? err.message : String(err)))
+      return false
+    }
+  }
+
+  async function assignTaskToTodoAction(todoId, taskOrInput, opts) {
+    const taskInput =
+      taskOrInput && taskOrInput.taskId ? taskOrInput : buildTodoLinkedTaskInput(taskOrInput)
+    if (!taskInput || !taskInput.taskId) return false
+    const prevTodo = buildTaskToTodoMap().get(taskInput.taskId)
+    const targetTodo = todoId ? state.todos.find((t) => t.id === todoId) : null
+
+    if (!hasOrcaBridge()) {
+      const now = Date.now()
+      const next = state.todos.map((item) => {
+        const prevLinks = (item.linkedTasks || []).filter((lt) => lt.taskId !== taskInput.taskId)
+        if (todoId && item.id === todoId) {
+          return {
+            ...item,
+            linkedTasks: [{ ...taskInput, linkedAt: now }, ...prevLinks],
+            updatedAt: now
+          }
+        }
+        return prevLinks.length === (item.linkedTasks || []).length
+          ? item
+          : { ...item, linkedTasks: prevLinks, updatedAt: now }
+      })
+      applyTodos(next)
+      if (opts && opts.closeTaskPicker) {
+        state.taskTodoPickerId = null
+        state.taskTodoSearch = ''
+      }
+      if (opts && opts.closeTodoPicker) {
+        state.todoLinkPickerId = null
+        state.todoLinkSearch = ''
+      }
+      renderContentOnly()
+      showToast(
+        !todoId
+          ? '已取消任务归属'
+          : prevTodo && prevTodo.id !== todoId
+            ? `已迁入「${(targetTodo && targetTodo.title || '').slice(0, 14)}」`
+            : `已关联到「${(targetTodo && targetTodo.title || '').slice(0, 14)}」`
+      )
+      return true
+    }
+
+    try {
+      const res = await window.orca.plugin.request('todo.assignTask', {
+        todoId: todoId || null,
+        task: taskInput
+      })
+      if (res && res.ok) {
+        if (opts && opts.closeTaskPicker) {
+          state.taskTodoPickerId = null
+          state.taskTodoSearch = ''
+        }
+        if (opts && opts.closeTodoPicker) {
+          state.todoLinkPickerId = null
+          state.todoLinkSearch = ''
+        }
+        applyTodos(res.todos)
+        renderContentOnly()
+        const targetLabel = (res.todo && res.todo.title) || (targetTodo && targetTodo.title) || ''
+        showToast(
+          !todoId
+            ? '已取消任务归属'
+            : prevTodo && prevTodo.id !== todoId
+              ? `已从「${prevTodo.title.slice(0, 10)}」迁入「${targetLabel.slice(0, 12)}」`
+              : `已关联到「${targetLabel.slice(0, 16)}」`
+        )
+        return true
+      }
+      showToast((res && res.error) || '关联失败，请重试')
+      return false
+    } catch (err) {
+      showToast('关联失败：' + (err && err.message ? err.message : String(err)))
+      return false
+    }
+  }
+
+  async function unlinkTaskAction(todoId, taskId) {
+    if (!todoId || !taskId) return
+    if (!hasOrcaBridge()) {
+      const next = state.todos.map((item) =>
+        item.id === todoId
+          ? { ...item, linkedTasks: (item.linkedTasks || []).filter((lt) => lt.taskId !== taskId) }
+          : item
+      )
+      applyTodos(next)
+      showToast('已解除关联')
+      return
+    }
+    try {
+      const res = await window.orca.plugin.request('todo.unlinkTask', { todoId, taskId })
+      if (res && res.ok) {
+        applyTodos(res.todos)
+        showToast('已解除关联')
+      } else {
+        showToast((res && res.error) || '解除关联失败')
+      }
+    } catch (err) {
+      showToast('解除关联失败：' + (err && err.message ? err.message : String(err)))
+    }
+  }
+
+  function getLaunchWorkspaces() {
+    const trees = state.snapshot && Array.isArray(state.snapshot.groupsAndTrees)
+      ? state.snapshot.groupsAndTrees
+      : []
+    const out = []
+    const seen = new Set()
+    for (const w of trees) {
+      const id = (w.workspaceId || w.id || '').trim()
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      const label = w.branch ? `${w.name} (${w.branch})` : w.name
+      out.push({ id, name: w.name || id, branch: w.branch || '', label })
+    }
+    return out
+  }
+
+  function pickDefaultLaunchWorkspace(todo) {
+    const list = getLaunchWorkspaces()
+    if (!list.length) return ''
+    if (todo && todo.project) {
+      const proj = todo.project.toLowerCase()
+      const hit = list.find(
+        (w) => w.name.toLowerCase().includes(proj) || proj.includes(w.name.toLowerCase())
+      )
+      if (hit) return hit.id
+    }
+    return list[0].id
+  }
+
+  async function ensureInstalledAgentsLoaded() {
+    if (state.installedAgentsLoaded || !hasOrcaBridge()) return
+    try {
+      const res = await window.orca.plugin.request('agent.installed', {})
+      if (res && res.ok && Array.isArray(res.agents)) {
+        state.installedAgents = res.agents
+        state.installedAgentsLoaded = true
+        if (!state.todoLaunchAgent && res.agents.length > 0) {
+          const def = res.agents.find((a) => a.default) || res.agents[0]
+          state.todoLaunchAgent = def.id
+        }
+        if (state.todoLaunchId) renderContentOnly()
+      }
+    } catch {
+      // Leave empty so UI displays honest fallback.
+    }
+  }
+
+  async function launchTaskFromTodoAction(todoId) {
+    if (state.todoLaunching) return
+    const todo = state.todos.find((t) => t.id === todoId)
+    if (!todo) return
+    const workspaceId = state.todoLaunchWorkspaceId || pickDefaultLaunchWorkspace(todo)
+    const agent = state.todoLaunchAgent || (state.installedAgents[0] && state.installedAgents[0].id) || ''
+    if (!workspaceId) {
+      showToast('没有可用的项目工作区')
+      return
+    }
+    if (!agent) {
+      showToast('请选择要启动的 Agent')
+      return
+    }
+    if (!hasOrcaBridge()) {
+      showToast('预览模式不支持实际启动 Agent')
+      return
+    }
+    state.todoLaunching = true
+    renderContentOnly()
+    try {
+      const res = await window.orca.plugin.request('todo.launchTask', {
+        todoId,
+        workspaceId,
+        worktreeId: workspaceId,
+        agent,
+        prompt: String(state.todoLaunchPrompt || '').trim() || undefined,
+        focus: true
+      })
+      if (res && res.ok) {
+        if (Array.isArray(res.todos)) applyTodos(res.todos)
+        state.todoLaunchId = null
+        state.todoLaunchPrompt = ''
+        renderContentOnly()
+        if (res.error) {
+          showToast(res.error)
+        } else {
+          showToast('已发起新任务并自动归属到此待办')
+        }
+      } else {
+        showToast((res && res.error) || '发起新任务失败')
+      }
+    } catch (err) {
+      showToast('发起新任务失败：' + (err && err.message ? err.message : String(err)))
+    } finally {
+      state.todoLaunching = false
+      renderContentOnly()
+    }
   }
 
   async function saveTodoDraft(closeAfter) {
@@ -541,7 +892,8 @@
       }
       if (!q) return true
       const subTxt = (t.subtasks || []).map((s) => s.title).join(' ')
-      return `${t.title} ${t.project || '收件箱'} ${t.note || ''} ${subTxt}`.toLowerCase().includes(q)
+      const linkTxt = (t.linkedTasks || []).map((lt) => lt.title).join(' ')
+      return `${t.title} ${t.project || '收件箱'} ${t.note || ''} ${subTxt} ${linkTxt}`.toLowerCase().includes(q)
     })
     const openItems = scoped.filter((t) => !t.completed)
     const doneItems = scoped.filter((t) => t.completed)
@@ -605,8 +957,8 @@
   function applySnapshot(snap) {
     if (!snap || typeof snap !== 'object') return
     state.snapshot = snap
-    if (!state.userOverrodeGroupBy && snap.preferences) {
-      state.taskGroupBy = snap.preferences.defaultTaskGroupBy === 'project' ? 'project' : 'status'
+    if (!state.userOverrodeGroupBy && snap.preferences && snap.preferences.defaultTaskGroupBy === 'project') {
+      state.taskGroupBy = 'project'
     }
     if (isCurrentRenameFocused()) {
       const view = state.activeTab === 'tasks' ? getTaskView(snap) : null
@@ -1216,9 +1568,6 @@
 
     // Segmented nav counts (Single Source of Truth!)
     navCountTasksEl.textContent = snap.mode === 'l1' ? '—' : String(m.total)
-    if (navCountTodosEl) {
-      navCountTodosEl.textContent = String(state.todos.filter((t) => !t.completed).length)
-    }
     navCountWsEl.textContent = String(m.wsTotal)
 
     document.querySelectorAll('.mc-seg-btn').forEach((btn) => {
@@ -1227,23 +1576,24 @@
       btn.setAttribute('aria-selected', String(active))
     })
     const tasksActive = state.activeTab === 'tasks'
-    const todosActive = state.activeTab === 'todos'
-    groupToggleEl.hidden = (!tasksActive || snap.mode !== 'full') && !todosActive
-    if (todosActive) {
-      groupLabelEl.textContent = state.todoGroupBy === 'date' ? '按日程' : '按项目'
-      groupToggleEl.title = state.todoGroupBy === 'date' ? '切换为按项目分组' : '切换为按日程分组'
-      groupToggleEl.classList.toggle('is-project', state.todoGroupBy === 'project')
-    } else {
-      groupLabelEl.textContent = state.taskGroupBy === 'status' ? '按状态' : '按分类'
-      groupToggleEl.title = state.taskGroupBy === 'status' ? '切换为按分类分组' : '切换为按状态分组'
-      groupToggleEl.classList.toggle('is-project', state.taskGroupBy === 'project')
+    const todoViewActive = tasksActive && snap.mode === 'full' && state.taskGroupBy === 'todo'
+    if (taskViewSegEl) {
+      taskViewSegEl.hidden = !tasksActive || snap.mode !== 'full'
+      taskViewSegEl.querySelectorAll('[data-group-mode]').forEach((btn) => {
+        const active = btn.dataset.groupMode === state.taskGroupBy
+        btn.classList.toggle('active', active)
+        btn.setAttribute('aria-pressed', String(active))
+      })
     }
-    openPanoBtnEl.hidden = todosActive
+    if (toggleComposerBtnEl) {
+      toggleComposerBtnEl.hidden = !tasksActive || snap.mode !== 'full'
+    }
+    openPanoBtnEl.hidden = false
     toggleSearchBtnEl.classList.toggle('active', state.searchOpen)
     toggleSearchBtnEl.setAttribute('aria-expanded', String(state.searchOpen))
     const filters = [
-      tasksActive && snap.mode === 'full' && state.projectFilter !== 'all' ? state.projectFilter : '',
-      todosActive && state.todoProjectFilter !== 'all'
+      tasksActive && !todoViewActive && snap.mode === 'full' && state.projectFilter !== 'all' ? state.projectFilter : '',
+      todoViewActive && state.todoProjectFilter !== 'all'
         ? state.todoProjectFilter === TODO_INBOX_KEY
           ? '收件箱'
           : state.todoProjectFilter
@@ -1256,7 +1606,7 @@
       <button type="button" data-clear-scope>清除 ×</button>`
 
     // Layer 2: Unified Status Count & Filter Strip
-    if (state.activeTab === 'tasks') {
+    if (tasksActive) {
       if (snap.mode === 'l1') {
         statusStripEl.innerHTML = `
           <div class="mc-status-tabs">
@@ -1267,26 +1617,26 @@
           </div>
           <span class="mc-meta-tiny" style="font-family:var(--mc-mono);">L1 实时</span>
         `
+      } else if (todoViewActive) {
+        const tv = getTodoView()
+        const claimed = buildTaskToTodoMap()
+        const unassignedCount = (snap.tasks || []).filter((t) => !claimed.has(t.id) && taskQueue(t) !== 'completed').length
+        const todoQueues = [
+          { key: 'open', label: '全部待办', count: tv.openItems.length },
+          { key: 'unassigned', label: '未归属', count: unassignedCount },
+          { key: 'done', label: '已完成', count: tv.doneItems.length }
+        ]
+        statusStripEl.innerHTML = `<div class="mc-queues mc-todo-queues" role="group" aria-label="待办视图筛选">${todoQueues
+          .map(
+            (qItem) => `<button type="button" class="mc-queue ${qItem.count ? 'has-items' : ''}" data-todo-filter="${qItem.key}"
+              aria-pressed="${state.todoFilter === qItem.key}" aria-label="${qItem.label}，${qItem.count} 项">
+              <span class="mc-queue-num">${qItem.count}</span><span>${qItem.label}</span>
+            </button>`
+          )
+          .join('')}</div>`
       } else {
         statusStripEl.innerHTML = renderQueueFilters(view)
       }
-    } else if (todosActive) {
-      const tv = getTodoView()
-      const todoQueues = [
-        { key: 'open', label: '待办', count: tv.openItems.length },
-        { key: 'today', label: '今天', count: tv.todayItems.length },
-        { key: 'overdue', label: '逾期', count: tv.overdueItems.length },
-        { key: 'high', label: '高优', count: tv.highItems.length },
-        { key: 'done', label: '已完成', count: tv.doneItems.length }
-      ]
-      statusStripEl.innerHTML = `<div class="mc-queues" role="group" aria-label="待办状态筛选">${todoQueues
-        .map(
-          (qItem) => `<button type="button" class="mc-queue ${qItem.count ? 'has-items' : ''}" data-todo-filter="${qItem.key}"
-            aria-pressed="${state.todoFilter === qItem.key}" aria-label="${qItem.label}，${qItem.count} 项">
-            <span class="mc-queue-num">${qItem.count}</span><span>${qItem.label}</span>
-          </button>`
-        )
-        .join('')}</div>`
     } else {
       statusStripEl.innerHTML = `
         <div class="mc-status-tabs" role="group" aria-label="工作区筛选">
@@ -1302,17 +1652,17 @@
     // Update persistent Filter Drawer (NEVER recreates #sbSearchInput!)
     filterDrawerEl.style.display = state.searchOpen ? 'flex' : 'none'
     searchInputEl.placeholder =
-      state.activeTab === 'tasks'
-        ? '搜索任务、分类、回复状态…'
-        : todosActive
-          ? '搜索待办、分类、子步骤、备注…'
+      todoViewActive
+        ? '搜索待办、子任务、分类、备注…'
+        : tasksActive
+          ? '搜索任务、分类、回复状态…'
           : '搜索 Bot、对话、分支…'
     if (!state.imeComposing && searchInputEl.value !== state.searchQuery) {
       searchInputEl.value = state.searchQuery
     }
     searchClearEl.style.display = state.searchQuery ? 'inline-block' : 'none'
 
-    if (state.searchOpen && state.activeTab === 'tasks' && snap.mode === 'full') {
+    if (state.searchOpen && tasksActive && !todoViewActive && snap.mode === 'full') {
       const catMeta = view.categories
       const projects = ['all', ...getOrderedCategories(Array.from(catMeta.keys()))]
       projChipsWrapEl.style.display = 'flex'
@@ -1322,28 +1672,16 @@
           return `<button type="button" class="mc-chip ${state.projectFilter === p ? 'active' : ''}" aria-pressed="${state.projectFilter === p}" data-proj-filter="${esc(p)}">${esc(label)}</button>`
         })
         .join('')
-    } else if (state.searchOpen && todosActive) {
-      const tv = getTodoView()
-      const chips = [
-        { key: 'all', label: '全部分类' },
-        { key: TODO_INBOX_KEY, label: '收件箱' },
-        ...tv.projects.map((p) => ({ key: p, label: p }))
-      ]
-      projChipsWrapEl.style.display = 'flex'
-      projChipsWrapEl.innerHTML = chips
-        .map(
-          (c) =>
-            `<button type="button" class="mc-chip ${state.todoProjectFilter === c.key ? 'active' : ''}" aria-pressed="${state.todoProjectFilter === c.key}" data-todo-proj-filter="${esc(c.key)}">${esc(c.label)}</button>`
-        )
-        .join('')
+    } else if (state.searchOpen && todoViewActive) {
+      projChipsWrapEl.style.display = 'none'
     } else {
       projChipsWrapEl.style.display = 'none'
     }
 
     syncComposerMetaUI()
 
-    // Degraded 1-line strip (shown for L1-only OR partial degradation, except on local todos tab)
-    if (!todosActive && (snap.mode === 'l1' || isPartialDegraded)) {
+    // Degraded 1-line strip (shown for L1-only OR partial degradation)
+    if (snap.mode === 'l1' || isPartialDegraded) {
       degradedStripEl.style.display = 'flex'
       degradedTextEl.textContent =
         (snap.l2Status && snap.l2Status.degradedReason) || '仅 L1 原生实时态（无 L2 流程连线）'
@@ -1398,7 +1736,7 @@
   }
 
   // ===== Direct-jump task card =====
-  function renderTaskRow(task) {
+  function renderTaskRow(task, opts) {
     const isChat = task.sourceType === 'chat'
     const isProject = isProjectChatTask(task)
 
@@ -1441,7 +1779,56 @@
       ? `<button type="button" class="mc-inline-end-btn" data-stop-prop="1" data-toggle-chat-archive="${esc(task.chatId || '')}" data-chat-archived="${task.chatArchived ? '1' : '0'}" data-chat-last-at="${esc(String(task.chatLastActivityAt || 0))}" title="${task.chatArchived ? '恢复跟进' : '仅归档此对话，新消息会自动恢复'}">${task.chatArchived ? '恢复' : '归档'}</button>`
       : ''
 
-    const rightActionsHtml = renameBtnHtml + endBtnHtml
+    const linkedTodo = buildTaskToTodoMap().get(task.id) || null
+    const todoLinkBtnHtml = `<button type="button" class="mc-icon-action-btn ${linkedTodo ? 'is-linked' : ''}" data-stop-prop="1" data-task-todo-picker="${esc(task.id)}" title="${linkedTodo ? '更改或取消归属待办' : '归属到待办'}" aria-label="${linkedTodo ? '更改或取消归属待办' : '归属到待办'}"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.7 9.3a3 3 0 0 0 4.2 0l2.1-2.1a3 3 0 0 0-4.2-4.2L7.7 4.1"/><path d="M9.3 6.7a3 3 0 0 0-4.2 0L3 8.8A3 3 0 0 0 7.2 13l1.1-1.1"/></svg></button>`
+    const todoPillHtml = linkedTodo && !(opts && opts.hideTodoPill)
+      ? `<button type="button" class="mc-task-todo-pill" data-stop-prop="1" data-jump-todo="${esc(linkedTodo.id)}" title="归属待办：${esc(linkedTodo.title)}（点击前往待办）"><span class="mc-task-todo-dot" aria-hidden="true"></span><span>${esc(linkedTodo.title.slice(0, 12))}${linkedTodo.title.length > 12 ? '…' : ''}</span></button>`
+      : ''
+
+    const rightActionsHtml = todoPillHtml + todoLinkBtnHtml + renameBtnHtml + endBtnHtml
+
+    let taskTodoPickerHtml = ''
+    if (state.taskTodoPickerId === task.id) {
+      const tq = String(state.taskTodoSearch || '').trim().toLowerCase()
+      const candidateTodos = state.todos.filter((t) => {
+        if (t.completed && (!linkedTodo || linkedTodo.id !== t.id)) return false
+        if (!tq) return true
+        return `${t.title} ${t.project || ''}`.toLowerCase().includes(tq)
+      })
+      const pickerRowsHtml = candidateTodos.length
+        ? candidateTodos
+            .map((t) => {
+              const isCurr = Boolean(linkedTodo && linkedTodo.id === t.id)
+              return `
+                <button type="button" class="mc-picker-row ${isCurr ? 'is-selected' : ''}" data-stop-prop="1" data-assign-task-to-todo="${esc(t.id)}" data-assign-task-id="${esc(task.id)}">
+                  <span class="mc-picker-check" aria-hidden="true">${isCurr ? '✓' : ''}</span>
+                  <span class="mc-picker-title">${esc(t.title)}</span>
+                  ${t.project ? `<span class="mc-picker-meta">${esc(t.project)}</span>` : ''}
+                </button>
+              `
+            })
+            .join('')
+        : `<div class="mc-picker-empty">${state.todos.filter((t) => !t.completed).length ? '没有匹配的待办' : '暂无进行中的待办'}</div>`
+
+      taskTodoPickerHtml = `
+        <div class="mc-inline-picker" data-stop-prop="1" data-task-picker-box="${esc(task.id)}">
+          <div class="mc-picker-head">
+            <span>归属到待办</span>
+            <button type="button" class="mc-picker-close" data-stop-prop="1" data-close-task-picker="1" aria-label="关闭">×</button>
+          </div>
+          ${state.todos.length > 5 ? `<input type="text" class="mc-picker-search" data-stop-prop="1" data-task-todo-search="1" placeholder="筛选已有待办…" value="${esc(state.taskTodoSearch)}" />` : ''}
+          <div class="mc-picker-list">${pickerRowsHtml}</div>
+          <div class="mc-picker-create-row">
+            <input type="text" class="mc-picker-create-input" data-stop-prop="1" data-picker-new-todo="${esc(task.id)}" maxlength="160" placeholder="新建待办并归属此任务…" value="${esc(state.pickerNewTodoTitle)}" />
+            <button type="button" class="mc-btn-sm primary" data-stop-prop="1" data-create-todo-for-task="${esc(task.id)}">创建</button>
+          </div>
+          <div class="mc-picker-foot">
+            ${linkedTodo ? `<button type="button" class="mc-btn-sm danger" data-stop-prop="1" data-unassign-task-id="${esc(task.id)}">取消归属</button>` : `<span class="mc-meta-tiny">回车可快速新建并归属</span>`}
+            <button type="button" class="mc-btn-sm" data-stop-prop="1" data-close-task-picker="1">收起</button>
+          </div>
+        </div>
+      `
+    }
 
     const isGenerating = state.editingProjectMode === 'generating'
     const isSaving = state.editingProjectMode === 'saving'
@@ -1485,8 +1872,9 @@
         `
         : ''
 
+    const isDraggable = isTodoViewActive()
     return `
-      <article class="mc-task-row st-${esc(task.status)} rs-${esc(replyState)} ${isCurrentOpen ? 'is-current-open' : ''}" data-task-id="${esc(task.id)}">
+      <article class="mc-task-row st-${esc(task.status)} rs-${esc(replyState)} ${isCurrentOpen ? 'is-current-open' : ''} ${isDraggable ? 'is-draggable' : ''}" data-task-id="${esc(task.id)}"${isDraggable ? ' draggable="true"' : ''}>
         <div class="mc-task-main" ${openAttr} title="${esc(openTitle)}">
           <div class="mc-task-eyebrow">
             <div class="mc-task-eyebrow-left">
@@ -1506,6 +1894,7 @@
             <span class="mc-activity-inline ${nextAction ? 'is-action' : ''}" title="${esc(activityDisplayText)}">${esc(activity)}${nextAction ? ' ↗' : ''}</span>
             ${rightActionsHtml ? `<div class="mc-status-line-right">${rightActionsHtml}</div>` : ''}
           </div>
+          ${taskTodoPickerHtml}
         </div>
         ${handoffRowHtml}
       </article>
@@ -1587,101 +1976,174 @@
     `
   }
 
-  // ===== TAB: LOCAL TODOS (Todoist-style) =====
-  function renderTodoCard(todo, projects) {
-    const due = getTodoDueInfo(todo.dueDate, todo.completed)
+  // ===== TODO GROUPS (Minimal: Name + Child Tasks) =====
+  function renderTodoCard(todo) {
     const isExpanded = state.todoExpandedId === todo.id
-    const subtasks = Array.isArray(todo.subtasks) ? todo.subtasks : []
-    const doneSub = subtasks.filter((s) => s.done).length
+    const linkedTasks = Array.isArray(todo.linkedTasks) ? todo.linkedTasks : []
+    const liveTaskMap = buildLiveTaskMap()
+    const doneLinkedCount = linkedTasks.filter((lt) => {
+      const live = liveTaskMap.get(lt.taskId)
+      return live && live.replyState === 'completed'
+    }).length
+    const statusParts = [
+      { key: 'needs_human', label: '待处理' },
+      { key: 'replied_unread', label: '新回复' },
+      { key: 'ai_working', label: '执行中' }
+    ]
+      .map((s) => {
+        const cnt = linkedTasks.filter((lt) => {
+          const live = liveTaskMap.get(lt.taskId)
+          return live && live.replyState === s.key
+        }).length
+        return cnt ? `${cnt} ${s.label}` : ''
+      })
+      .filter(Boolean)
+    const countLabel = linkedTasks.length === 0
+      ? '0'
+      : doneLinkedCount > 0
+        ? `${doneLinkedCount}/${linkedTasks.length}`
+        : `${linkedTasks.length}`
+    const summaryText = statusParts.join(' · ')
     const draft = isExpanded && state.todoDraft && state.todoDraft.id === todo.id ? state.todoDraft : null
-    const today = formatLocalIsoDate(0)
-    const tomorrow = formatLocalIsoDate(1)
+    const sectionKey = `todo-sec:${todo.id}`
+    const isCollapsed = !isExpanded && state.collapsedSections.has(sectionKey)
 
     const checkIcon = todo.completed
       ? `<svg width="9" height="9" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 6.3L4.8 8.9L9.8 3.4"/></svg>`
       : ''
 
-    const badges = []
-    if (due.label) {
-      badges.push(`<span class="mc-todo-badge ${esc(due.cls)}">${esc(due.label)}</span>`)
-    }
-    if (todo.priority === 'high' && !todo.completed) {
-      badges.push(`<span class="mc-todo-badge prio-high">高优</span>`)
-    }
-    if (todo.project) {
-      badges.push(`<span class="mc-cat-badge kind-project">${esc(todo.project)}</span>`)
-    }
-    if (subtasks.length > 0) {
-      badges.push(
-        `<span class="mc-todo-badge subtasks ${doneSub === subtasks.length ? 'all-done' : ''}" title="子步骤进度">✓ ${doneSub}/${subtasks.length}</span>`
-      )
-    }
-    if (todo.note) {
-      badges.push(
-        `<span class="mc-todo-badge note-ind" title="${esc(todo.note.slice(0, 120))}"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3 4h10M3 8h10M3 12h6"/></svg></span>`
-      )
-    }
+    const renderOfflineLinkedRow = (lt) => `
+      <article class="mc-task-row rs-replied is-draggable" data-task-id="${esc(lt.taskId)}" draggable="true">
+        <div class="mc-task-main" data-stop-prop="1" data-todo-open-task="${esc(todo.id)}" data-task-id="${esc(lt.taskId)}" title="点击直达：${esc(lt.title)}">
+          <div class="mc-task-eyebrow">
+            <div class="mc-task-eyebrow-left">
+              <span class="mc-category kind-general">历史对话</span>
+              <span class="mc-scope-sub">${esc(lt.project || lt.owner || '')}</span>
+            </div>
+            <div class="mc-task-eyebrow-right">
+              <button type="button" class="mc-todo-sub-del" data-stop-prop="1" data-todo-unlink-task="${esc(todo.id)}" data-task-id="${esc(lt.taskId)}" title="移出此待办" aria-label="移出此待办">×</button>
+            </div>
+          </div>
+          <button type="button" class="mc-task-title" title="${esc(lt.title)}">${esc(lt.title)}</button>
+          <div class="mc-task-status-line">
+            <span class="mc-activity-inline">已不在当前活跃列表 · 可尝试直达 ↗</span>
+          </div>
+        </div>
+      </article>
+    `
+
+    const childCardsHtml =
+      linkedTasks.length > 0
+        ? `<div class="mc-card-list">
+            ${linkedTasks
+              .map((lt) => {
+                const live = liveTaskMap.get(lt.taskId)
+                return live ? renderTaskRow(live, { hideTodoPill: true }) : renderOfflineLinkedRow(lt)
+              })
+              .join('')}
+          </div>`
+        : ''
 
     let drawerHtml = ''
     if (isExpanded && draft) {
-      const selectOpts = [
-        `<option value="">收件箱（未分类）</option>`,
-        ...projects.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`)
-      ]
-      if (draft.project && !draft.customProjectMode && !projects.includes(draft.project)) {
-        selectOpts.splice(1, 0, `<option value="${esc(draft.project)}">${esc(draft.project)}</option>`)
-      }
-      selectOpts.push(`<option value="${TODO_NEW_PROJECT_VALUE}">+ 新建分类…</option>`)
-      const selectVal = draft.customProjectMode ? TODO_NEW_PROJECT_VALUE : (draft.project || '')
+      const linkedListHtml = linkedTasks
+        .map((lt) => {
+          const live = liveTaskMap.get(lt.taskId)
+          const st = linkedTaskStatusMeta(live)
+          const label = (live && live.title) || lt.title
+          return `
+            <div class="mc-todo-linked-item">
+              <span class="mc-todo-linked-st st-${esc(st.cls)}">${esc(st.label)}</span>
+              <button type="button" class="mc-todo-linked-open" data-todo-open-task="${esc(todo.id)}" data-task-id="${esc(lt.taskId)}" title="点击打开对应任务/对话：${esc(label)}">${esc(label)} ↗</button>
+              <button type="button" class="mc-todo-sub-del" data-todo-unlink-task="${esc(todo.id)}" data-task-id="${esc(lt.taskId)}" aria-label="解除关联">×</button>
+            </div>
+          `
+        })
+        .join('')
 
-      const subListHtml = subtasks
-        .map(
-          (s) => `
-          <div class="mc-todo-subtask-item">
-            <button type="button" class="mc-todo-sub-check ${s.done ? 'is-done' : ''}" data-todo-sub-toggle="${esc(todo.id)}" data-sub-id="${esc(s.id)}" aria-label="${s.done ? '取消完成子步骤' : '完成子步骤'}">
-              ${s.done ? `<svg width="8" height="8" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 6.3L4.8 8.9L9.8 3.4"/></svg>` : ''}
-            </button>
-            <span class="mc-todo-sub-title ${s.done ? 'is-done' : ''}">${esc(s.title)}</span>
-            <button type="button" class="mc-todo-sub-del" data-todo-sub-del="${esc(todo.id)}" data-sub-id="${esc(s.id)}" aria-label="删除子步骤">×</button>
+      let todoLinkPickerHtml = ''
+      if (state.todoLinkPickerId === todo.id) {
+        const allSnapTasks = state.snapshot && Array.isArray(state.snapshot.tasks) ? state.snapshot.tasks : []
+        const taskOwnerMap = buildTaskToTodoMap()
+        const linkedIds = new Set(linkedTasks.map((lt) => lt.taskId))
+        const lq = String(state.todoLinkSearch || '').trim().toLowerCase()
+        const candidates = allSnapTasks.filter((t) => {
+          if (linkedIds.has(t.id)) return false
+          if (!lq) return true
+          return `${t.title} ${t.project || ''} ${t.owner || ''}`.toLowerCase().includes(lq)
+        })
+        const rows = candidates.length
+          ? candidates
+              .slice(0, 20)
+              .map((t) => {
+                const otherTodo = taskOwnerMap.get(t.id)
+                const st = linkedTaskStatusMeta(t)
+                return `
+                  <button type="button" class="mc-picker-row" data-todo-link-pick="${esc(todo.id)}" data-task-id="${esc(t.id)}">
+                    <span class="mc-todo-linked-st st-${esc(st.cls)}">${esc(st.label)}</span>
+                    <span class="mc-picker-title">${esc(t.title)}</span>
+                    ${otherTodo ? `<span class="mc-picker-meta">原属:${esc(otherTodo.title.slice(0, 8))}</span>` : t.project ? `<span class="mc-picker-meta">${esc(t.project)}</span>` : ''}
+                  </button>
+                `
+              })
+              .join('')
+          : `<div class="mc-picker-empty">${allSnapTasks.length ? '没有更多可关联的任务' : '暂无可用任务，请先刷新'}</div>`
+        todoLinkPickerHtml = `
+          <div class="mc-inline-picker is-embedded">
+            <input type="text" class="mc-picker-search" data-todo-link-search="1" placeholder="搜索要关联的任务…" value="${esc(state.todoLinkSearch)}" />
+            <div class="mc-picker-list">${rows}</div>
           </div>
         `
-        )
-        .join('')
+      }
+
+      let todoLaunchHtml = ''
+      if (state.todoLaunchId === todo.id) {
+        const wsOptions = getLaunchWorkspaces()
+        const selWs = state.todoLaunchWorkspaceId || pickDefaultLaunchWorkspace(todo)
+        const agentOptions = state.installedAgents || []
+        const selAgent =
+          state.todoLaunchAgent ||
+          ((agentOptions.find((a) => a.default) || agentOptions[0])?.id || '')
+        const wsSelectHtml = wsOptions.length
+          ? `<select class="mc-todo-select is-full" data-todo-launch-ws="1" data-selected="${esc(selWs)}" aria-label="目标项目工作区">
+              ${wsOptions.map((w) => `<option value="${esc(w.id)}">${esc(w.label)}</option>`).join('')}
+            </select>`
+          : `<div class="mc-picker-empty">暂无可选项目工作区，请先刷新</div>`
+        const agentSelectHtml = agentOptions.length
+          ? `<select class="mc-todo-select is-full" data-todo-launch-agent="1" data-selected="${esc(selAgent)}" aria-label="选择 Agent">
+              ${agentOptions.map((a) => `<option value="${esc(a.id)}">${esc(a.name)}${a.default ? '（默认）' : ''}</option>`).join('')}
+            </select>`
+          : `<div class="mc-picker-empty">${state.installedAgentsLoaded ? '未检测到已安装 Agent' : '正在读取 Agent 列表…'}</div>`
+        todoLaunchHtml = `
+          <div class="mc-inline-launcher">
+            <div class="mc-launcher-grid">
+              ${wsSelectHtml}
+              ${agentSelectHtml}
+            </div>
+            <textarea class="mc-todo-note-input mc-launcher-prompt" data-todo-launch-prompt="1" maxlength="2000" placeholder="任务指令（留空默认带上此待办标题与备注）">${esc(state.todoLaunchPrompt)}</textarea>
+            <div class="mc-launcher-foot">
+              <button type="button" class="mc-btn-sm" data-todo-launch-cancel="1" ${state.todoLaunching ? 'disabled' : ''}>取消</button>
+              <button type="button" class="mc-btn-sm primary" data-todo-launch-submit="${esc(todo.id)}" ${state.todoLaunching || !wsOptions.length || !agentOptions.length ? 'disabled' : ''}>${state.todoLaunching ? '发起中…' : '发起并关联'}</button>
+            </div>
+          </div>
+        `
+      }
 
       drawerHtml = `
         <div class="mc-todo-drawer" data-todo-drawer="${esc(todo.id)}">
           <div class="mc-todo-field">
-            <span class="mc-todo-field-label">标题</span>
+            <span class="mc-todo-field-label">待办名称</span>
             <input type="text" class="mc-todo-title-edit" data-todo-draft-title="${esc(todo.id)}" maxlength="160" value="${esc(draft.title)}" />
           </div>
-          <div class="mc-todo-meta-group" role="group" aria-label="优先级">
-            <button type="button" class="mc-todo-opt-chip prio-high ${draft.priority === 'high' ? 'active' : ''}" data-draft-prio="high">高优</button>
-            <button type="button" class="mc-todo-opt-chip prio-medium ${draft.priority === 'medium' ? 'active' : ''}" data-draft-prio="medium">中</button>
-            <button type="button" class="mc-todo-opt-chip prio-low ${draft.priority === 'low' ? 'active' : ''}" data-draft-prio="low">低</button>
-          </div>
-          <div class="mc-todo-meta-group" role="group" aria-label="截止日期">
-            <button type="button" class="mc-todo-opt-chip ${draft.dueDate === today ? 'active' : ''}" data-draft-date="today">今天</button>
-            <button type="button" class="mc-todo-opt-chip ${draft.dueDate === tomorrow ? 'active' : ''}" data-draft-date="tomorrow">明天</button>
-            <input type="date" class="mc-todo-date-input" data-draft-date-input="1" value="${esc(draft.dueDate || '')}" aria-label="指定截止日期" />
-            <button type="button" class="mc-todo-opt-chip" data-draft-date="clear">无</button>
-          </div>
-          <div class="mc-todo-meta-group mc-todo-proj-row">
-            <select class="mc-todo-select" data-draft-project-select="1" aria-label="选择项目分类">
-              ${selectOpts.join('')}
-            </select>
-            <input type="text" class="mc-todo-proj-custom" data-draft-project-custom="1" maxlength="64" placeholder="输入新分类名…" value="${esc(draft.customProjectMode ? draft.project : '')}" ${draft.customProjectMode ? '' : 'hidden'} />
-          </div>
           <div class="mc-todo-field">
-            <span class="mc-todo-field-label">子步骤（${doneSub}/${subtasks.length}）</span>
-            ${subListHtml ? `<div class="mc-todo-subtasks-list">${subListHtml}</div>` : ''}
-            <div class="mc-todo-sub-add-row">
-              <input type="text" class="mc-todo-sub-input" data-todo-sub-input="${esc(todo.id)}" maxlength="160" placeholder="添加子步骤…（回车添加）" value="${esc(state.todoSubtaskInput)}" />
-              <button type="button" class="mc-btn-sm" data-todo-sub-add="${esc(todo.id)}">+</button>
+            <span class="mc-todo-field-label">归属子任务（${linkedTasks.length}）</span>
+            ${linkedListHtml ? `<div class="mc-todo-linked-list">${linkedListHtml}</div>` : ''}
+            <div class="mc-todo-link-actions">
+              <button type="button" class="mc-btn-sm ${state.todoLinkPickerId === todo.id ? 'active' : ''}" data-todo-toggle-link-picker="${esc(todo.id)}">+ 关联已有对话</button>
+              <button type="button" class="mc-btn-sm ${state.todoLaunchId === todo.id ? 'active' : ''}" data-todo-toggle-launch="${esc(todo.id)}">+ 发起新任务</button>
             </div>
-          </div>
-          <div class="mc-todo-field">
-            <span class="mc-todo-field-label">进度备注</span>
-            <textarea class="mc-todo-note-input" data-todo-draft-note="${esc(todo.id)}" maxlength="2000" placeholder="记录当前进展、卡点或关键链接…">${esc(draft.note)}</textarea>
+            ${todoLinkPickerHtml}
+            ${todoLaunchHtml}
           </div>
           <div class="mc-todo-drawer-foot">
             <button type="button" class="mc-btn-sm danger" data-todo-delete="${esc(todo.id)}">删除</button>
@@ -1692,32 +2154,37 @@
           </div>
         </div>
       `
-      // sync select default via data attribute handled after innerHTML
-      drawerHtml = drawerHtml.replace(
-        `data-draft-project-select="1"`,
-        `data-draft-project-select="1" data-selected="${esc(selectVal)}"`
-      )
     }
 
+    const emptyChildHint =
+      !isCollapsed && !isExpanded && linkedTasks.length === 0 && !todo.completed
+        ? `<div class="mc-todo-empty-line">暂无归属对话 · 点 + 添加</div>`
+        : ''
+
     return `
-      <article class="mc-todo-card prio-${esc(todo.priority || 'medium')} ${todo.completed ? 'is-completed' : ''} ${due.bucket === 'overdue' ? 'is-overdue' : ''} ${isExpanded ? 'is-expanded' : ''}" data-todo-id="${esc(todo.id)}">
-        <div class="mc-todo-row" data-todo-toggle-expand="${esc(todo.id)}">
-          <button type="button" class="mc-todo-check prio-${esc(todo.priority || 'medium')} ${todo.completed ? 'is-done' : ''}" data-stop-prop="1" data-todo-toggle-done="${esc(todo.id)}" aria-label="${todo.completed ? '标记为未完成' : '标记为已完成'}">${checkIcon}</button>
-          <div class="mc-todo-body">
-            <div class="mc-todo-title" title="${esc(todo.title)}">${esc(todo.title)}</div>
-            ${badges.length ? `<div class="mc-todo-meta">${badges.join('')}</div>` : ''}
-          </div>
-          <div class="mc-todo-row-actions">
-            <button type="button" class="mc-icon-action-btn" data-stop-prop="1" data-todo-edit="${esc(todo.id)}" title="${isExpanded ? '收起详情' : '编辑、子步骤与备注'}" aria-label="编辑待办">
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5a1.6 1.6 0 0 1 2.2 2.2L5.6 12.8 2.5 13.5l.7-3.1 8.3-7.9Z"/></svg>
+      <section class="mc-task-section mc-todo-sec ${todo.completed ? 'is-completed' : ''} ${isExpanded ? 'is-expanded' : ''}" data-todo-id="${esc(todo.id)}"${todo.completed ? '' : ` data-drop-todo="${esc(todo.id)}"`}>
+        <div class="mc-section-label mc-todo-sec-head" data-section="${esc(sectionKey)}" role="button" tabindex="0" aria-expanded="${!isCollapsed}">
+          <button type="button" class="mc-todo-check ${todo.completed ? 'is-done' : ''}" data-stop-prop="1" data-todo-toggle-done="${esc(todo.id)}" aria-label="${todo.completed ? '恢复为待办' : '标记为已完成'}">${checkIcon}</button>
+          <span class="mc-sec-title" title="${esc(todo.title)}">${esc(todo.title)}</span>
+          <span class="mc-todo-sec-count">${esc(countLabel)}</span>
+          <span class="mc-sec-hint">${summaryText ? `<span class="mc-todo-sec-sum">${esc(summaryText)}</span>` : ''}<span class="mc-drop-hint" aria-hidden="true">松开放入</span></span>
+          <span class="mc-todo-sec-actions" data-stop-prop="1">
+            <button type="button" class="mc-icon-action-btn" data-stop-prop="1" data-todo-quick-add-task="${esc(todo.id)}" title="关联已有对话或发起新任务" aria-label="添加子任务">
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
+            </button>
+            <button type="button" class="mc-icon-action-btn" data-stop-prop="1" data-todo-edit="${esc(todo.id)}" title="${isExpanded ? '收起' : '改名或管理子任务'}" aria-label="编辑待办名称">
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5a1.6 1.6 0 0 1 2.2 2.2L5.6 12.8 2.5 13.5l.7-3.1 8.3-7.9Z"/></svg>
             </button>
             <button type="button" class="mc-icon-action-btn is-danger" data-stop-prop="1" data-todo-delete="${esc(todo.id)}" title="删除待办（可撤销）" aria-label="删除待办">
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.8 4.2h10.4M6 4.2V2.8h4v1.4M4.3 4.2l.6 9h6.2l.6-9"/></svg>
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.8 4.2h10.4M6 4.2V2.8h4v1.4M4.3 4.2l.6 9h6.2l.6-9"/></svg>
             </button>
-          </div>
+          </span>
+          <svg class="mc-sec-chev" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
         </div>
-        ${drawerHtml}
-      </article>
+        ${drawerHtml ? `<div class="mc-todo-sec-drawer">${drawerHtml}</div>` : ''}
+        ${isCollapsed ? '' : childCardsHtml}
+        ${emptyChildHint}
+      </section>
     `
   }
 
@@ -1738,90 +2205,7 @@
     </section>`
   }
 
-  function renderTodosTab() {
-    const tv = getTodoView()
-    if (!tv.all.length) {
-      return `
-        <div class="mc-todo-empty-hint">
-          <strong style="font-size:12.5px;">还没有待办事项</strong>
-          <span style="font-size:11.5px;color:var(--mc-text-3);">在上方输入框直接回车即可创建，数据仅保存在本机。</span>
-        </div>
-      `
-    }
-
-    const forceOpen = state.todoFilter !== 'open' || tv.hasScope
-    if (!tv.filtered.length) {
-      return `
-        <div class="mc-todo-empty-hint">
-          <strong style="font-size:12.5px;">当前筛选下暂无待办</strong>
-          <button type="button" class="mc-btn-sm" id="resetTodoFiltersBtn">查看全部待办</button>
-        </div>
-      `
-    }
-
-    let html = ''
-    if (state.todoFilter === 'done') {
-      html += renderTodoSection('todo:done', '已完成', tv.doneItems, '点击圆圈可恢复', tv.projects, true)
-      return html
-    }
-
-    if (state.todoFilter !== 'open') {
-      const titles = {
-        today: ['今天', '今日到期'],
-        overdue: ['已逾期', '请优先处理'],
-        high: ['高优先级', '重要待办']
-      }
-      const [tTitle, tHint] = titles[state.todoFilter] || ['待办', '']
-      html += renderTodoSection(`todo:${state.todoFilter}`, tTitle, tv.filtered, tHint, tv.projects, true)
-      return html
-    }
-
-    if (state.todoGroupBy === 'project') {
-      const byProj = new Map()
-      for (const item of tv.openItems) {
-        const key = item.project || TODO_INBOX_KEY
-        if (!byProj.has(key)) byProj.set(key, [])
-        byProj.get(key).push(item)
-      }
-      const orderedKeys = []
-      if (byProj.has(TODO_INBOX_KEY)) orderedKeys.push(TODO_INBOX_KEY)
-      Array.from(byProj.keys())
-        .filter((k) => k !== TODO_INBOX_KEY)
-        .sort((a, b) => a.localeCompare(b, 'zh-CN'))
-        .forEach((k) => orderedKeys.push(k))
-      for (const key of orderedKeys) {
-        const rows = byProj.get(key)
-        const label = key === TODO_INBOX_KEY ? '收件箱' : key
-        const highCnt = rows.filter((r) => r.priority === 'high').length
-        html += renderTodoSection(
-          `todo-proj:${key}`,
-          label,
-          rows,
-          highCnt ? `${highCnt} 项高优` : '',
-          tv.projects,
-          tv.hasScope
-        )
-      }
-    } else {
-      const today = formatLocalIsoDate(0)
-      const overdue = tv.openItems.filter((t) => t.dueDate && t.dueDate < today)
-      const dueToday = tv.openItems.filter((t) => t.dueDate === today)
-      const upcoming = tv.openItems.filter((t) => t.dueDate && t.dueDate > today)
-      const undated = tv.openItems.filter((t) => !t.dueDate)
-      html += renderTodoSection('todo:overdue', '已逾期', overdue, '优先处理', tv.projects, forceOpen)
-      html += renderTodoSection('todo:today', '今天', dueToday, '今日聚焦', tv.projects, forceOpen)
-      html += renderTodoSection('todo:upcoming', '即将到期', upcoming, '按日期排序', tv.projects, forceOpen)
-      html += renderTodoSection('todo:none', '无截止日', undated, '随时推进', tv.projects, forceOpen)
-    }
-
-    if (tv.doneItems.length > 0) {
-      html += renderTodoSection('todo:done', '已完成', tv.doneItems, '可随时恢复', tv.projects, false)
-    }
-
-    return html
-  }
-
-  // ===== TAB 1: TASKS =====
+  // ===== TAB 1: TASKS (Unified: Status / Todo / Project views) =====
   function renderTaskSection(key, title, rows, hint, view) {
     if (!rows.length) return ''
     const focused = state.taskFilter !== 'all' || view.hasScope
@@ -1852,10 +2236,83 @@
           ${state.expandedReplies ? '仅显示最近 3 项' : `再显示 ${hiddenReplyCount} 项已回复`}
         </button>`
       : ''
-    return `<section class="mc-task-section" data-group="${esc(key)}">
+    return `<section class="mc-task-section${key === 'todo:unassigned' ? ' mc-unassigned-sec' : ''}" data-group="${esc(key)}"${key === 'todo:unassigned' ? ' data-drop-unassigned="1"' : ''}>
       ${heading}
-      ${collapsed ? '' : `<div class="mc-card-list">${visibleRows.map(renderTaskRow).join('')}${more}</div>`}
+      ${collapsed ? '' : `<div class="mc-card-list">${visibleRows.map((r) => renderTaskRow(r)).join('')}${more}</div>`}
     </section>`
+  }
+
+  function renderTodoGroupedTasksTab(snap, view) {
+    const tv = getTodoView()
+    const claimed = buildTaskToTodoMap()
+    const allTasks = snap.tasks || []
+    const q = state.searchQuery.trim().toLowerCase()
+    const unassignedActive = allTasks.filter((t) => {
+      if (claimed.has(t.id)) return false
+      if (taskQueue(t) === 'completed') return false
+      if (!q) return true
+      return `${t.title} ${t.project || ''} ${t.owner || ''} ${t.categoryLabel || ''}`.toLowerCase().includes(q)
+    })
+
+    if (state.todoFilter === 'unassigned') {
+      if (!unassignedActive.length) {
+        return `<div class="mc-todo-empty-hint"><strong style="font-size:12.5px;">所有活跃任务都已归属待办</strong><button type="button" class="mc-btn-sm" id="resetTodoFiltersBtn">回到待办视图</button></div>`
+      }
+      return renderTaskSection('todo:unassigned', '未归属任务', unassignedActive, '点链条图标归属到待办', view)
+    }
+
+    if (state.todoFilter === 'done') {
+      if (!tv.doneItems.length) {
+        return `<div class="mc-todo-empty-hint"><strong style="font-size:12.5px;">暂无已完成待办</strong><button type="button" class="mc-btn-sm" id="resetTodoFiltersBtn">回到待办视图</button></div>`
+      }
+      return renderTodoSection('todo:done', '已完成待办', tv.doneItems, '点击圆圈可恢复', tv.projects, true)
+    }
+
+    if (state.todoFilter !== 'open') {
+      const titles = {
+        today: ['今天', '今日到期'],
+        overdue: ['已逾期', '请优先处理'],
+        high: ['高优先级', '重要待办']
+      }
+      const [tTitle, tHint] = titles[state.todoFilter] || ['待办', '']
+      if (!tv.filtered.length) {
+        return `<div class="mc-todo-empty-hint"><strong style="font-size:12.5px;">当前筛选下暂无待办</strong><button type="button" class="mc-btn-sm" id="resetTodoFiltersBtn">回到待办视图</button></div>`
+      }
+      return renderTodoSection(`todo:${state.todoFilter}`, tTitle, tv.filtered, tHint, tv.projects, true)
+    }
+
+    let html = ''
+    if (tv.openItems.length > 0) {
+      html += tv.openItems.map((t) => renderTodoCard(t)).join('')
+    } else if (!tv.hasScope) {
+      html += `
+        <div class="mc-todo-empty-hint is-compact">
+          <strong style="font-size:12px;">还没有待办分类</strong>
+          <span style="font-size:11px;color:var(--mc-text-3);">在上方输入名称回车即可创建，再把下方对话放进来。</span>
+        </div>
+      `
+    }
+
+    if (unassignedActive.length > 0) {
+      html += renderTaskSection('todo:unassigned', '未归属', unassignedActive, '可拖入上方待办', view)
+    } else if (tv.openItems.length > 0) {
+      html += `<section class="mc-task-section mc-unassigned-sec is-empty-drop" data-group="todo:unassigned" data-drop-unassigned="1">
+        <div class="mc-section-label">
+          <span class="mc-sec-title">未归属</span>
+          <span class="mc-sec-count">0</span>
+          <span class="mc-sec-hint"><span class="mc-drop-hint" aria-hidden="true">松开移回未归属</span></span>
+        </div>
+      </section>`
+    }
+
+    if (tv.doneItems.length > 0) {
+      html += renderTodoSection('todo:done', '已完成待办', tv.doneItems, '点击圆圈可恢复', tv.projects, false)
+    }
+
+    if (!html) {
+      html = `<div class="mc-todo-empty-hint"><strong style="font-size:12.5px;">当前筛选下暂无待办或未归属任务</strong><button type="button" class="mc-btn-sm" id="resetTodoFiltersBtn">恢复全部</button></div>`
+    }
+    return html
   }
 
   function renderTasksTab(snap, view) {
@@ -1874,6 +2331,10 @@
 
     if (snap.mode === 'l1') {
       return renderCompactL1Rows(snap, 'L1 原生 Bot 实时状态（无 L2 流程连线）')
+    }
+
+    if (state.taskGroupBy === 'todo') {
+      return renderTodoGroupedTasksTab(snap, view)
     }
 
     const { tasks, rows: list, grouped } = view
@@ -2266,30 +2727,20 @@
 
   function renderContentOnly(view) {
     const snap = state.snapshot
-    if (!snap && state.activeTab !== 'todos') return
+    if (!snap) return
     state.jumpRegistry.clear()
     state.projectOpenRegistry.clear()
-    if (state.activeTab === 'todos') {
-      sbContentEl.innerHTML = renderTodosTab()
-      const sel = sbContentEl.querySelector('[data-draft-project-select][data-selected]')
-      if (sel) sel.value = sel.dataset.selected || ''
-    } else {
-      sbContentEl.innerHTML =
-        state.activeTab === 'tasks' ? renderTasksTab(snap, view || getTaskView(snap)) : renderWorkspacesTab(snap)
-    }
-    if (snap) renderPanorama(snap)
+    sbContentEl.innerHTML =
+      state.activeTab === 'tasks' ? renderTasksTab(snap, view || getTaskView(snap)) : renderWorkspacesTab(snap)
+    sbContentEl.querySelectorAll('select[data-selected]').forEach((sel) => {
+      sel.value = sel.dataset.selected || ''
+    })
+    renderPanorama(snap)
   }
 
   function render() {
     const snap = state.snapshot
-    if (!snap) {
-      if (state.activeTab === 'todos') {
-        if (navCountTodosEl) navCountTodosEl.textContent = String(state.todos.filter((t) => !t.completed).length)
-        syncComposerMetaUI()
-        renderContentOnly()
-      }
-      return
-    }
+    if (!snap) return
     const view = state.activeTab === 'tasks' ? getTaskView(snap) : null
     renderChrome(snap, view)
     renderContentOnly(view)
@@ -2382,22 +2833,40 @@
     }
   })
 
-  groupToggleEl.addEventListener('click', () => {
-    if (state.activeTab === 'todos') {
-      state.todoGroupBy = state.todoGroupBy === 'date' ? 'project' : 'date'
+  if (taskViewSegEl) {
+    taskViewSegEl.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-group-mode]')
+      if (!btn) return
+      const mode = btn.dataset.groupMode
+      if (mode !== 'status' && mode !== 'todo' && mode !== 'project') return
+      state.userOverrodeGroupBy = true
+      state.taskGroupBy = mode
+      state.taskTodoPickerId = null
+      state.taskTodoSearch = ''
+      state.pickerNewTodoTitle = ''
       refreshSelection()
-      return
-    }
-    state.userOverrodeGroupBy = true
-    state.taskGroupBy = state.taskGroupBy === 'status' ? 'project' : 'status'
-    refreshSelection()
-  })
+    })
+  }
+
+  if (toggleComposerBtnEl) {
+    toggleComposerBtnEl.addEventListener('click', () => {
+      if (state.taskGroupBy === 'todo') {
+        if (todoAddInputEl) todoAddInputEl.focus()
+        return
+      }
+      state.todoComposerOpen = !state.todoComposerOpen
+      syncComposerMetaUI()
+      if (state.todoComposerOpen && todoAddInputEl) {
+        todoAddInputEl.focus()
+      }
+    })
+  }
 
   filterSummaryEl.addEventListener('click', (e) => {
     if (!e.target.closest('[data-clear-scope]')) return
     state.searchQuery = ''
-    if (state.activeTab === 'tasks') state.projectFilter = 'all'
-    if (state.activeTab === 'todos') state.todoProjectFilter = 'all'
+    if (isTodoViewActive()) state.todoProjectFilter = 'all'
+    else if (state.activeTab === 'tasks') state.projectFilter = 'all'
     refreshSelection()
   })
 
@@ -2415,11 +2884,7 @@
     }
   })
 
-  // ===== TODO COMPOSER EVENTS (IME-safe) =====
-  todoAddMetaBtnEl.addEventListener('click', () => {
-    state.todoComposerMetaOpen = !state.todoComposerMetaOpen
-    syncComposerMetaUI()
-  })
+  // ===== TODO COMPOSER EVENTS (IME-safe, title only) =====
   todoAddBtnEl.addEventListener('click', () => {
     void createTodoFromComposer()
   })
@@ -2431,45 +2896,6 @@
   })
   todoAddInputEl.addEventListener('keydown', (e) => {
     if (state.todoComposeComposing || e.isComposing) return
-    if (e.key === 'Enter') {
-      e.preventDefault()
-      void createTodoFromComposer()
-    }
-  })
-  todoComposerEl.addEventListener('click', (e) => {
-    const prioBtn = e.target.closest('[data-compose-prio]')
-    if (prioBtn) {
-      state.todoComposePriority = prioBtn.dataset.composePrio
-      syncComposerMetaUI()
-      return
-    }
-    const dateBtn = e.target.closest('[data-compose-date]')
-    if (dateBtn) {
-      const kind = dateBtn.dataset.composeDate
-      if (kind === 'today') state.todoComposeDueDate = formatLocalIsoDate(0)
-      else if (kind === 'tomorrow') state.todoComposeDueDate = formatLocalIsoDate(1)
-      else state.todoComposeDueDate = ''
-      syncComposerMetaUI()
-    }
-  })
-  todoAddDateEl.addEventListener('change', (e) => {
-    state.todoComposeDueDate = e.target.value || ''
-    syncComposerMetaUI()
-  })
-  todoAddProjectSelectEl.addEventListener('change', (e) => {
-    if (e.target.value === TODO_NEW_PROJECT_VALUE) {
-      state.todoComposeCustomMode = true
-      state.todoComposeProject = ''
-      syncComposerMetaUI()
-      todoAddProjectCustomEl.focus()
-    } else {
-      state.todoComposeCustomMode = false
-      state.todoComposeProject = e.target.value || ''
-      syncComposerMetaUI()
-    }
-  })
-  todoAddProjectCustomEl.addEventListener('keydown', (e) => {
-    if (e.isComposing) return
     if (e.key === 'Enter') {
       e.preventDefault()
       void createTodoFromComposer()
@@ -2502,6 +2928,10 @@
   })
 
   function handleSharedAction(e) {
+    if (Date.now() - state.lastDragEndAt < 180) {
+      e.stopPropagation()
+      return true
+    }
     // Child actions MUST be matched before card-level jump targets so inline rename, [归档], or handoff chips
     // never fall through to the parent card's [data-open-project] / [data-jump-key].
     const renameOpenBtn = e.target.closest('[data-rename-project]')
@@ -2551,6 +2981,78 @@
       const currentlyArchived = archBtn.dataset.chatArchived === '1'
       const lastAt = Number(archBtn.dataset.chatLastAt || 0)
       void setChatTaskArchived(chatId, !currentlyArchived, lastAt > 0 ? lastAt : undefined)
+      return true
+    }
+
+    const jumpTodo = e.target.closest('[data-jump-todo]')
+    if (jumpTodo) {
+      e.stopPropagation()
+      jumpToTodoFromTask(jumpTodo.dataset.jumpTodo)
+      return true
+    }
+
+    const taskPickerToggle = e.target.closest('[data-task-todo-picker]')
+    if (taskPickerToggle) {
+      e.stopPropagation()
+      const tid = taskPickerToggle.dataset.taskTodoPicker
+      if (state.taskTodoPickerId === tid) {
+        state.taskTodoPickerId = null
+        state.taskTodoSearch = ''
+        state.pickerNewTodoTitle = ''
+      } else {
+        state.taskTodoPickerId = tid
+        state.taskTodoSearch = ''
+        state.pickerNewTodoTitle = ''
+      }
+      renderContentOnly()
+      const focusTarget =
+        sbContentEl.querySelector('[data-task-todo-search]') ||
+        sbContentEl.querySelector('[data-picker-new-todo]')
+      focusTarget?.focus()
+      return true
+    }
+
+    if (e.target.closest('[data-close-task-picker]')) {
+      e.stopPropagation()
+      state.taskTodoPickerId = null
+      state.taskTodoSearch = ''
+      state.pickerNewTodoTitle = ''
+      renderContentOnly()
+      return true
+    }
+
+    const createForTaskBtn = e.target.closest('[data-create-todo-for-task]')
+    if (createForTaskBtn) {
+      e.stopPropagation()
+      const taskId = createForTaskBtn.dataset.createTodoForTask
+      const task = buildLiveTaskMap().get(taskId)
+      const inputEl = sbContentEl.querySelector(`[data-picker-new-todo="${taskId}"]`)
+      const val = inputEl ? inputEl.value : state.pickerNewTodoTitle
+      if (task) void createTodoAndAssignTask(val, task)
+      return true
+    }
+
+    const assignBtn = e.target.closest('[data-assign-task-to-todo]')
+    if (assignBtn) {
+      e.stopPropagation()
+      const todoId = assignBtn.dataset.assignTaskToTodo
+      const taskId = assignBtn.dataset.assignTaskId
+      const task = buildLiveTaskMap().get(taskId)
+      if (task) void assignTaskToTodoAction(todoId, task, { closeTaskPicker: true })
+      return true
+    }
+
+    const unassignBtn = e.target.closest('[data-unassign-task-id]')
+    if (unassignBtn) {
+      e.stopPropagation()
+      const taskId = unassignBtn.dataset.unassignTaskId
+      const task = buildLiveTaskMap().get(taskId) || { taskId, title: taskId }
+      void assignTaskToTodoAction(null, task, { closeTaskPicker: true })
+      return true
+    }
+
+    if (e.target.closest('[data-task-picker-box]')) {
+      e.stopPropagation()
       return true
     }
 
@@ -2613,10 +3115,52 @@
     const subInput = e.target.closest('[data-todo-sub-input]')
     if (subInput) {
       state.todoSubtaskInput = subInput.value
+      return
+    }
+    const taskTodoSearch = e.target.closest('[data-task-todo-search]')
+    if (taskTodoSearch) {
+      state.taskTodoSearch = taskTodoSearch.value
+      renderContentOnly()
+      const next = sbContentEl.querySelector('[data-task-todo-search]')
+      if (next) {
+        next.focus()
+        next.setSelectionRange(next.value.length, next.value.length)
+      }
+      return
+    }
+    const pickerNewTodo = e.target.closest('[data-picker-new-todo]')
+    if (pickerNewTodo) {
+      state.pickerNewTodoTitle = pickerNewTodo.value
+      return
+    }
+    const todoLinkSearch = e.target.closest('[data-todo-link-search]')
+    if (todoLinkSearch) {
+      state.todoLinkSearch = todoLinkSearch.value
+      renderContentOnly()
+      const next = sbContentEl.querySelector('[data-todo-link-search]')
+      if (next) {
+        next.focus()
+        next.setSelectionRange(next.value.length, next.value.length)
+      }
+      return
+    }
+    const launchPrompt = e.target.closest('[data-todo-launch-prompt]')
+    if (launchPrompt) {
+      state.todoLaunchPrompt = launchPrompt.value
     }
   })
 
   sbContentEl.addEventListener('change', (e) => {
+    const launchWs = e.target.closest('[data-todo-launch-ws]')
+    if (launchWs) {
+      state.todoLaunchWorkspaceId = launchWs.value || ''
+      return
+    }
+    const launchAgent = e.target.closest('[data-todo-launch-agent]')
+    if (launchAgent) {
+      state.todoLaunchAgent = launchAgent.value || ''
+      return
+    }
     if (!state.todoDraft) return
     const dateInput = e.target.closest('[data-draft-date-input]')
     if (dateInput) {
@@ -2685,11 +3229,208 @@
         e.preventDefault()
         closeTodoDrawer()
       }
+      return
     }
+    if (e.target.closest('[data-picker-new-todo]')) {
+      if (e.isComposing) return
+      if (e.key === 'Enter') {
+        e.preventDefault()
+        e.stopPropagation()
+        const taskId = e.target.dataset.pickerNewTodo
+        const task = buildLiveTaskMap().get(taskId)
+        if (task) void createTodoAndAssignTask(e.target.value, task)
+      } else if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        state.taskTodoPickerId = null
+        state.taskTodoSearch = ''
+        state.pickerNewTodoTitle = ''
+        renderContentOnly()
+      }
+      return
+    }
+    if (e.target.closest('[data-task-todo-search]') && e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      state.taskTodoPickerId = null
+      state.taskTodoSearch = ''
+      state.pickerNewTodoTitle = ''
+      renderContentOnly()
+    }
+  })
+
+  // ===== DRAG & DROP: Task -> Todo group / Unassigned =====
+  function findLinkedTaskById(taskId) {
+    const live = buildLiveTaskMap().get(taskId)
+    if (live) return live
+    for (const todo of state.todos || []) {
+      const hit = (todo.linkedTasks || []).find((lt) => lt.taskId === taskId)
+      if (hit) return hit
+    }
+    return null
+  }
+
+  function clearDragVisuals() {
+    sbContentEl.classList.remove('is-drag-active')
+    sbContentEl.querySelectorAll('.is-dragging, .is-drop-target').forEach((el) => {
+      el.classList.remove('is-dragging', 'is-drop-target')
+    })
+  }
+
+  sbContentEl.addEventListener('dragstart', (e) => {
+    if (!isTodoViewActive()) return
+    if (e.target.closest('input, textarea, select, [data-task-picker-box], [data-rename-bar]')) {
+      e.preventDefault()
+      return
+    }
+    const card = e.target.closest('.mc-task-row[data-task-id][draggable="true"]')
+    if (!card) return
+    const taskId = card.dataset.taskId
+    if (!taskId) return
+    state.draggingTaskId = taskId
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = 'move'
+      try {
+        e.dataTransfer.setData('text/plain', taskId)
+      } catch {
+        // Ignore browser restriction in preview iframes
+      }
+    }
+    card.classList.add('is-dragging')
+    sbContentEl.classList.add('is-drag-active')
+  })
+
+  sbContentEl.addEventListener('dragend', () => {
+    state.draggingTaskId = null
+    state.lastDragEndAt = Date.now()
+    clearDragVisuals()
+  })
+
+  sbContentEl.addEventListener('dragover', (e) => {
+    if (!state.draggingTaskId) return
+    const zone = e.target.closest('[data-drop-todo], [data-drop-unassigned]')
+    if (!zone) return
+    e.preventDefault()
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
+    if (!zone.classList.contains('is-drop-target')) {
+      sbContentEl.querySelectorAll('.is-drop-target').forEach((el) => el.classList.remove('is-drop-target'))
+      zone.classList.add('is-drop-target')
+    }
+  })
+
+  sbContentEl.addEventListener('dragleave', (e) => {
+    const zone = e.target.closest('[data-drop-todo], [data-drop-unassigned]')
+    if (!zone) return
+    const related = e.relatedTarget
+    if (related && zone.contains(related)) return
+    zone.classList.remove('is-drop-target')
+  })
+
+  sbContentEl.addEventListener('drop', (e) => {
+    const taskId =
+      state.draggingTaskId ||
+      (e.dataTransfer ? e.dataTransfer.getData('text/plain') : '')
+    const zone = e.target.closest('[data-drop-todo], [data-drop-unassigned]')
+    state.draggingTaskId = null
+    state.lastDragEndAt = Date.now()
+    clearDragVisuals()
+    if (!taskId || !zone) return
+    e.preventDefault()
+    const targetTodoId = zone.hasAttribute('data-drop-unassigned')
+      ? null
+      : zone.dataset.dropTodo || null
+    const currentTodo = buildTaskToTodoMap().get(taskId)
+    const currentTodoId = currentTodo ? currentTodo.id : null
+    if (currentTodoId === targetTodoId) return
+    const task = findLinkedTaskById(taskId)
+    if (!task) return
+    void assignTaskToTodoAction(targetTodoId, task, { closeTaskPicker: true, closeTodoPicker: true })
   })
 
   sbContentEl.addEventListener('click', (e) => {
     if (handleSharedAction(e)) return
+
+    // ===== TODO LINKING & LAUNCHING (inside Todo cards) =====
+
+    const openLinked = e.target.closest('[data-todo-open-task]')
+    if (openLinked) {
+      e.stopPropagation()
+      const todoId = openLinked.dataset.todoOpenTask
+      const taskId = openLinked.dataset.taskId
+      const todo = state.todos.find((t) => t.id === todoId)
+      const link = todo && (todo.linkedTasks || []).find((lt) => lt.taskId === taskId)
+      if (link) openLinkedTaskFromTodo(link)
+      return
+    }
+
+    const unlinkBtn = e.target.closest('[data-todo-unlink-task]')
+    if (unlinkBtn) {
+      e.stopPropagation()
+      void unlinkTaskAction(unlinkBtn.dataset.todoUnlinkTask, unlinkBtn.dataset.taskId)
+      return
+    }
+
+    const toggleLinkPicker = e.target.closest('[data-todo-toggle-link-picker]')
+    if (toggleLinkPicker) {
+      e.stopPropagation()
+      const tid = toggleLinkPicker.dataset.todoToggleLinkPicker
+      state.todoLaunchId = null
+      if (state.todoLinkPickerId === tid) {
+        state.todoLinkPickerId = null
+        state.todoLinkSearch = ''
+      } else {
+        state.todoLinkPickerId = tid
+        state.todoLinkSearch = ''
+      }
+      renderContentOnly()
+      sbContentEl.querySelector('[data-todo-link-search]')?.focus()
+      return
+    }
+
+    const todoPickTask = e.target.closest('[data-todo-link-pick]')
+    if (todoPickTask) {
+      e.stopPropagation()
+      const todoId = todoPickTask.dataset.todoLinkPick
+      const taskId = todoPickTask.dataset.taskId
+      const task = buildLiveTaskMap().get(taskId)
+      if (task) void assignTaskToTodoAction(todoId, task, { closeTodoPicker: true })
+      return
+    }
+
+    const toggleLaunch = e.target.closest('[data-todo-toggle-launch]')
+    if (toggleLaunch) {
+      e.stopPropagation()
+      const tid = toggleLaunch.dataset.todoToggleLaunch
+      state.todoLinkPickerId = null
+      state.todoLinkSearch = ''
+      if (state.todoLaunchId === tid) {
+        state.todoLaunchId = null
+        state.todoLaunchPrompt = ''
+      } else {
+        const todo = state.todos.find((t) => t.id === tid)
+        state.todoLaunchId = tid
+        state.todoLaunchWorkspaceId = pickDefaultLaunchWorkspace(todo)
+        state.todoLaunchPrompt = ''
+        void ensureInstalledAgentsLoaded()
+      }
+      renderContentOnly()
+      return
+    }
+
+    if (e.target.closest('[data-todo-launch-cancel]')) {
+      e.stopPropagation()
+      state.todoLaunchId = null
+      state.todoLaunchPrompt = ''
+      renderContentOnly()
+      return
+    }
+
+    const launchSubmit = e.target.closest('[data-todo-launch-submit]')
+    if (launchSubmit) {
+      e.stopPropagation()
+      void launchTaskFromTodoAction(launchSubmit.dataset.todoLaunchSubmit)
+      return
+    }
 
     // ===== TODO TAB ACTIONS =====
     const todoCheck = e.target.closest('[data-todo-toggle-done]')
@@ -2711,6 +3452,21 @@
     if (todoDel) {
       e.stopPropagation()
       void deleteTodoItemById(todoDel.dataset.todoDelete)
+      return
+    }
+
+    const todoQuickAddTask = e.target.closest('[data-todo-quick-add-task]')
+    if (todoQuickAddTask) {
+      e.stopPropagation()
+      const tid = todoQuickAddTask.dataset.todoQuickAddTask
+      const todo = state.todos.find((t) => t.id === tid)
+      if (todo) {
+        openTodoDrawer(todo)
+        state.todoLinkPickerId = tid
+        state.todoLinkSearch = ''
+        renderContentOnly()
+        sbContentEl.querySelector('[data-todo-link-search]')?.focus()
+      }
       return
     }
 
@@ -2802,7 +3558,7 @@
     }
 
     const section = e.target.closest('[data-section]')
-    if (section) {
+    if (section && !e.target.closest('[data-stop-prop]')) {
       const key = section.dataset.section
       if (state.collapsedSections.has(key)) state.collapsedSections.delete(key)
       else state.collapsedSections.add(key)
@@ -2919,7 +3675,13 @@
       applyTodos(todos)
     },
     setTab: function (tab) {
-      if (tab === 'tasks' || tab === 'todos' || tab === 'workspaces') {
+      if (tab === 'todos') {
+        state.activeTab = 'tasks'
+        state.taskGroupBy = 'todo'
+        render()
+        return
+      }
+      if (tab === 'tasks' || tab === 'workspaces') {
         state.activeTab = tab
         render()
       }

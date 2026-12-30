@@ -1,15 +1,28 @@
-import type { TodoCreateInput, TodoItem, TodoPriority, TodoSubtask, TodoUpdateInput } from './protocol'
+import type {
+  TaskSourceType,
+  TodoCreateInput,
+  TodoItem,
+  TodoLinkedTask,
+  TodoLinkedTaskInput,
+  TodoPriority,
+  TodoSubtask,
+  TodoUpdateInput
+} from './protocol'
 
 export const STORAGE_TODOS_KEY = 'mc.todos.v1'
 export const MAX_TODOS = 500
 export const MAX_SUBTASKS_PER_TODO = 50
+export const MAX_LINKED_TASKS_PER_TODO = 30
 export const MAX_TODO_TITLE_LEN = 160
 export const MAX_TODO_PROJECT_LEN = 64
 export const MAX_TODO_NOTE_LEN = 2000
+export const MAX_TASK_ID_LEN = 192
 
 const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 const VALID_PRIORITIES = new Set<TodoPriority>(['high', 'medium', 'low'])
+const VALID_SOURCE_TYPES = new Set<TaskSourceType>(['orca', 'chat', 'obsidian'])
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/
+const SAFE_TASK_ID_RE = /^[a-zA-Z0-9:_.-]+$/
 
 let idCounter = 0
 
@@ -28,6 +41,74 @@ export function isSafeTodoId(value: unknown): value is string {
   const id = value.trim()
   if (!id || id.length > 96 || RESERVED_KEYS.has(id)) return false
   return /^[a-zA-Z0-9_-]+$/.test(id)
+}
+
+export function isSafeTaskId(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  const id = value.trim()
+  if (!id || id.length > MAX_TASK_ID_LEN || RESERVED_KEYS.has(id)) return false
+  if (id.includes('..')) return false
+  return SAFE_TASK_ID_RE.test(id)
+}
+
+function normalizeOptionalRef(value: unknown, maxLen = 256): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim().slice(0, maxLen)
+  return trimmed || null
+}
+
+export function normalizeLinkedTask(raw: unknown, now: number): TodoLinkedTask | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const rec = raw as Record<string, unknown>
+  if (!isSafeTaskId(rec.taskId)) return null
+  const taskId = rec.taskId.trim()
+  const title = normalizeSingleLine(rec.title, MAX_TODO_TITLE_LEN) || taskId
+  const linkedAt =
+    typeof rec.linkedAt === 'number' && Number.isFinite(rec.linkedAt) && rec.linkedAt > 0
+      ? Math.floor(rec.linkedAt)
+      : now
+  const sourceType =
+    typeof rec.sourceType === 'string' && VALID_SOURCE_TYPES.has(rec.sourceType as TaskSourceType)
+      ? (rec.sourceType as TaskSourceType)
+      : undefined
+  const project = normalizeSingleLine(rec.project, MAX_TODO_PROJECT_LEN)
+  const owner = normalizeSingleLine(rec.owner, 64)
+  const chatKind = rec.chatKind === 'bot' || rec.chatKind === 'project' ? rec.chatKind : undefined
+  const chatId = normalizeOptionalRef(rec.chatId, 160)
+  const sessionId = normalizeOptionalRef(rec.sessionId, 160)
+  const workspaceId = normalizeOptionalRef(rec.workspaceId, 512)
+  const worktreeId = normalizeOptionalRef(rec.worktreeId, 512)
+  const botName = normalizeOptionalRef(rec.botName, 120)
+
+  const out: TodoLinkedTask = {
+    taskId,
+    title,
+    linkedAt
+  }
+  if (sourceType) out.sourceType = sourceType
+  if (project) out.project = project
+  if (owner) out.owner = owner
+  if (chatKind) out.chatKind = chatKind
+  if (chatId) out.chatId = chatId
+  if (sessionId) out.sessionId = sessionId
+  if (workspaceId) out.workspaceId = workspaceId
+  if (worktreeId) out.worktreeId = worktreeId
+  if (botName) out.botName = botName
+  return out
+}
+
+export function normalizeLinkedTasks(raw: unknown, now: number): TodoLinkedTask[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: TodoLinkedTask[] = []
+  for (const entry of raw) {
+    if (out.length >= MAX_LINKED_TASKS_PER_TODO) break
+    const task = normalizeLinkedTask(entry, now)
+    if (!task || seen.has(task.taskId)) continue
+    seen.add(task.taskId)
+    out.push(task)
+  }
+  return out
 }
 
 export function normalizeSingleLine(value: unknown, maxLen: number): string {
@@ -132,6 +213,7 @@ export function normalizeTodoItem(raw: unknown, now: number): TodoItem | null {
     project: normalizeSingleLine(rec.project, MAX_TODO_PROJECT_LEN),
     note: normalizeNote(rec.note),
     subtasks: normalizeSubtasks(rec.subtasks, now),
+    linkedTasks: normalizeLinkedTasks(rec.linkedTasks, now),
     createdAt,
     updatedAt,
     completedAt
@@ -141,12 +223,19 @@ export function normalizeTodoItem(raw: unknown, now: number): TodoItem | null {
 export function normalizeTodos(raw: unknown, now = Date.now()): TodoItem[] {
   if (!Array.isArray(raw)) return []
   const seen = new Set<string>()
+  const claimedTaskIds = new Set<string>()
   const out: TodoItem[] = []
   for (const entry of raw) {
     if (out.length >= MAX_TODOS) break
     const item = normalizeTodoItem(entry, now)
     if (!item || seen.has(item.id)) continue
     seen.add(item.id)
+    // Enforce 1:N invariant: each task belongs to at most one todo.
+    item.linkedTasks = item.linkedTasks.filter((lt) => {
+      if (claimedTaskIds.has(lt.taskId)) return false
+      claimedTaskIds.add(lt.taskId)
+      return true
+    })
     out.push(item)
   }
   return out
@@ -200,6 +289,8 @@ export function createTodoFromInput(
     id = generateTodoId('todo', now)
   }
 
+  const nextLinkedTasks = normalizeLinkedTasks(input.linkedTasks, now)
+  const claimedIds = new Set(nextLinkedTasks.map((lt) => lt.taskId))
   const todo: TodoItem = {
     id,
     title,
@@ -209,11 +300,24 @@ export function createTodoFromInput(
     project: normalizeSingleLine(input.project, MAX_TODO_PROJECT_LEN),
     note: normalizeNote(input.note),
     subtasks: normalizeSubtasks(input.subtasks, now),
+    linkedTasks: nextLinkedTasks,
     createdAt: now,
     updatedAt: now,
     completedAt: null
   }
-  return { ok: true, todo, todos: sortTodos([todo, ...existing]) }
+  const cleanedExisting =
+    claimedIds.size === 0
+      ? existing
+      : existing.map((item) => {
+          const prev = item.linkedTasks || []
+          if (!prev.some((lt) => claimedIds.has(lt.taskId))) return item
+          return {
+            ...item,
+            linkedTasks: prev.filter((lt) => !claimedIds.has(lt.taskId)),
+            updatedAt: now
+          }
+        })
+  return { ok: true, todo, todos: sortTodos([todo, ...cleanedExisting]) }
 }
 
 export function updateTodoFromInput(
@@ -261,6 +365,8 @@ export function updateTodoFromInput(
     project: input.project !== undefined ? normalizeSingleLine(input.project, MAX_TODO_PROJECT_LEN) : current.project,
     note: input.note !== undefined ? normalizeNote(input.note) : current.note,
     subtasks: input.subtasks !== undefined ? normalizeSubtasks(input.subtasks, now) : current.subtasks,
+    linkedTasks:
+      input.linkedTasks !== undefined ? normalizeLinkedTasks(input.linkedTasks, now) : current.linkedTasks,
     updatedAt: now,
     completedAt: nextCompletedAt
   }
@@ -303,5 +409,113 @@ export function restoreTodoItem(
   if (existing.length >= MAX_TODOS) {
     return { ok: false, error: `待办数量已达上限（${MAX_TODOS} 项），无法恢复` }
   }
+  // Preserve 1:N invariant if any task was reassigned to another todo after deletion.
+  const claimedTaskIds = new Set<string>()
+  for (const t of existing) {
+    for (const lt of t.linkedTasks || []) claimedTaskIds.add(lt.taskId)
+  }
+  normalized.linkedTasks = normalized.linkedTasks.filter((lt) => !claimedTaskIds.has(lt.taskId))
   return { ok: true, todo: normalized, todos: sortTodos([normalized, ...existing]) }
+}
+
+/**
+ * Atomically assign a task to one todo (1:N invariant: removes the task from
+ * any other todo in the same update). Passing `todoId = null` unlinks globally.
+ */
+export function assignTaskToTodo(
+  existing: TodoItem[],
+  todoId: string | null | undefined,
+  rawTask: TodoLinkedTaskInput,
+  now: number
+): { ok: true; todo: TodoItem | null; todos: TodoItem[] } | { ok: false; error: string } {
+  const normalizedTask = normalizeLinkedTask(rawTask, now)
+  if (!normalizedTask) {
+    return { ok: false, error: '无效的任务标识，无法关联' }
+  }
+  const taskId = normalizedTask.taskId
+
+  if (todoId === null || todoId === undefined || todoId === '') {
+    let changed = false
+    const nextList = existing.map((item) => {
+      const prev = item.linkedTasks || []
+      if (!prev.some((lt) => lt.taskId === taskId)) return item
+      changed = true
+      return {
+        ...item,
+        linkedTasks: prev.filter((lt) => lt.taskId !== taskId),
+        updatedAt: now
+      }
+    })
+    return { ok: true, todo: null, todos: changed ? sortTodos(nextList) : existing }
+  }
+
+  if (!isSafeTodoId(todoId)) {
+    return { ok: false, error: '无效的待办 ID' }
+  }
+  const targetId = todoId.trim()
+  const targetIdx = existing.findIndex((t) => t.id === targetId)
+  if (targetIdx < 0) {
+    return { ok: false, error: '未找到目标待办，可能已被删除' }
+  }
+  const target = existing[targetIdx]
+  const currentTargetLinks = target.linkedTasks || []
+  const alreadyInTarget = currentTargetLinks.some((lt) => lt.taskId === taskId)
+  if (!alreadyInTarget && currentTargetLinks.length >= MAX_LINKED_TASKS_PER_TODO) {
+    return { ok: false, error: `每条待办最多关联 ${MAX_LINKED_TASKS_PER_TODO} 个任务` }
+  }
+
+  let updatedTarget: TodoItem = target
+  const nextList = existing.map((item) => {
+    const prev = item.linkedTasks || []
+    if (item.id === targetId) {
+      const filtered = prev.filter((lt) => lt.taskId !== taskId)
+      const nextLinks = [normalizedTask, ...filtered]
+      updatedTarget = {
+        ...item,
+        linkedTasks: nextLinks,
+        updatedAt: now
+      }
+      return updatedTarget
+    }
+    if (prev.some((lt) => lt.taskId === taskId)) {
+      return {
+        ...item,
+        linkedTasks: prev.filter((lt) => lt.taskId !== taskId),
+        updatedAt: now
+      }
+    }
+    return item
+  })
+
+  return { ok: true, todo: updatedTarget, todos: sortTodos(nextList) }
+}
+
+export function unlinkTaskFromTodo(
+  existing: TodoItem[],
+  rawTodoId: unknown,
+  rawTaskId: unknown,
+  now: number
+): { ok: true; todo: TodoItem; todos: TodoItem[] } | { ok: false; error: string } {
+  if (!isSafeTodoId(rawTodoId)) {
+    return { ok: false, error: '无效的待办 ID' }
+  }
+  if (!isSafeTaskId(rawTaskId)) {
+    return { ok: false, error: '无效的任务标识' }
+  }
+  const todoId = rawTodoId.trim()
+  const taskId = rawTaskId.trim()
+  const idx = existing.findIndex((t) => t.id === todoId)
+  if (idx < 0) {
+    return { ok: false, error: '未找到该待办' }
+  }
+  const current = existing[idx]
+  const nextLinks = (current.linkedTasks || []).filter((lt) => lt.taskId !== taskId)
+  const updated: TodoItem = {
+    ...current,
+    linkedTasks: nextLinks,
+    updatedAt: now
+  }
+  const nextList = existing.slice()
+  nextList[idx] = updated
+  return { ok: true, todo: updated, todos: sortTodos(nextList) }
 }

@@ -1,5 +1,6 @@
 import { assert, describe, test } from 'orca/testing'
 import {
+  assignTaskToTodo,
   createTodoFromInput,
   deleteTodoById,
   MAX_TODOS,
@@ -7,6 +8,7 @@ import {
   normalizeTodos,
   restoreTodoItem,
   sortTodos,
+  unlinkTaskFromTodo,
   updateTodoFromInput
 } from './todos'
 
@@ -111,11 +113,99 @@ describe('todos domain helpers', () => {
       project: '',
       note: '',
       subtasks: [],
+      linkedTasks: [],
       createdAt: 1000 + i,
       updatedAt: 1000 + i,
       completedAt: null
     }))
     const capped = createTodoFromInput(full, { title: '溢出任务' }, 999999)
     assert.equal(capped.ok, false)
+  })
+
+  test('enforces 1:N linking between todos and tasks across assign, move, unlink, normalize and restore', () => {
+    const t0 = 1798000000000
+    const a = createTodoFromInput([], { title: '待办 A' }, t0)
+    assert.equal(a.ok, true)
+    if (!a.ok) return
+    const b = createTodoFromInput(a.todos, { title: '待办 B' }, t0 + 10)
+    assert.equal(b.ok, true)
+    if (!b.ok) return
+
+    const idA = a.todo.id
+    const idB = b.todo.id
+
+    // One todo holds multiple tasks
+    const l1 = assignTaskToTodo(b.todos, idA, { taskId: 'task-project-s1', title: '对话 1', sessionId: 's1' }, t0 + 20)
+    assert.equal(l1.ok, true)
+    if (!l1.ok) return
+    const l2 = assignTaskToTodo(l1.todos, idA, { taskId: 'task-item-42', title: '事项 42' }, t0 + 30)
+    assert.equal(l2.ok, true)
+    if (!l2.ok) return
+    assert.equal(l2.todos.find((t) => t.id === idA)!.linkedTasks.length, 2)
+
+    // Updating title/note without linkedTasks preserves existing links
+    const upd = updateTodoFromInput(l2.todos, { id: idA, note: '新备注' }, t0 + 40)
+    assert.equal(upd.ok, true)
+    if (!upd.ok) return
+    assert.equal(upd.todo.linkedTasks.length, 2)
+
+    // Assigning task-project-s1 to B atomically moves it away from A (1:N invariant)
+    const moved = assignTaskToTodo(upd.todos, idB, { taskId: 'task-project-s1', title: '对话 1', sessionId: 's1' }, t0 + 50)
+    assert.equal(moved.ok, true)
+    if (!moved.ok) return
+    assert.deepEqual(
+      moved.todos.find((t) => t.id === idA)!.linkedTasks.map((x) => x.taskId),
+      ['task-item-42']
+    )
+    assert.deepEqual(
+      moved.todos.find((t) => t.id === idB)!.linkedTasks.map((x) => x.taskId),
+      ['task-project-s1']
+    )
+
+    // Deleting A, reassigning task-item-42 to B, then restoring A must NOT duplicate task-item-42
+    const delA = deleteTodoById(moved.todos, idA)
+    assert.equal(delA.ok, true)
+    if (!delA.ok) return
+    const reassign = assignTaskToTodo(delA.todos, idB, { taskId: 'task-item-42', title: '事项 42' }, t0 + 60)
+    assert.equal(reassign.ok, true)
+    if (!reassign.ok) return
+    const restA = restoreTodoItem(reassign.todos, delA.deleted, t0 + 70)
+    assert.equal(restA.ok, true)
+    if (!restA.ok) return
+    assert.equal(restA.todo.linkedTasks.length, 0)
+    assert.equal(restA.todos.find((t) => t.id === idB)!.linkedTasks.length, 2)
+
+    // Unlink single task vs global unlink (todoId = null)
+    const un1 = unlinkTaskFromTodo(restA.todos, idB, 'task-project-s1', t0 + 80)
+    assert.equal(un1.ok, true)
+    if (!un1.ok) return
+    assert.deepEqual(un1.todo.linkedTasks.map((x) => x.taskId), ['task-item-42'])
+
+    const unAll = assignTaskToTodo(un1.todos, null, { taskId: 'task-item-42', title: '事项 42' }, t0 + 90)
+    assert.equal(unAll.ok, true)
+    if (!unAll.ok) return
+    assert.equal(unAll.todos.find((t) => t.id === idB)!.linkedTasks.length, 0)
+
+    // normalizeTodos strips duplicate claims of the same taskId
+    const deduped = normalizeTodos(
+      [
+        { id: 't1', title: 'One', linkedTasks: [{ taskId: 'dup', title: 'Dup' }] },
+        { id: 't2', title: 'Two', linkedTasks: [{ taskId: 'dup', title: 'Dup' }, { taskId: 'only2', title: 'Two' }] }
+      ],
+      t0
+    )
+    assert.deepEqual(deduped[0].linkedTasks.map((x) => x.taskId), ['dup'])
+    assert.deepEqual(deduped[1].linkedTasks.map((x) => x.taskId), ['only2'])
+
+    // Creating a new todo with an already-assigned task atomically moves it (1:N invariant)
+    const createdWithLink = createTodoFromInput(
+      deduped,
+      { title: 'New parent', linkedTasks: [{ taskId: 'dup', title: 'Dup' }] },
+      t0 + 100
+    )
+    assert.equal(createdWithLink.ok, true)
+    if (!createdWithLink.ok) return
+    assert.equal(createdWithLink.todo.linkedTasks.length, 1)
+    assert.equal(createdWithLink.todos.find((t) => t.id === 't1')!.linkedTasks.length, 0)
   })
 })

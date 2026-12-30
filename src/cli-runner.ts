@@ -3,7 +3,7 @@ import { accessSync, constants as fsConstants, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import type { ProjectWorktreeRecord } from './project-chats'
-import type { ActiveViewFocus } from './protocol'
+import type { ActiveViewFocus, InstalledAgentSummary } from './protocol'
 
 const execFileAsync = promisify(execFile)
 
@@ -128,13 +128,22 @@ const DEFAULT_FALLBACK_PATHS = [
 const ALLOWED_READ_ONLY_PREFIXES: readonly (readonly string[])[] = [
   ['bot', 'list'],
   ['bot', 'item', 'list'],
-  ['bot', 'item', 'show']
+  ['bot', 'item', 'show'],
+  ['agent', 'installed']
 ]
 
 const CHAT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9:_-]{0,159}$/
 const SESSION_TERMINAL_HANDLE = /^orca_session_id:[A-Za-z0-9][A-Za-z0-9-]{7,80}$/
 const AGENT_SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const AGENT_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,40}$/
 const REVEAL_AGENT_SESSION_SCRIPT = fileURLToPath(new URL('./reveal-agent-session.cjs', import.meta.url))
+
+export type LaunchAgentChatResult = {
+  sessionId: string | null
+  terminalId: string | null
+  outcomeKind: string | null
+  raw: unknown
+}
 
 export function isValidBotName(botName: unknown): botName is string {
   if (typeof botName !== 'string') return false
@@ -202,6 +211,64 @@ export function resolveOrcaElectronBinary(binaryPath: string): string {
   return '/Applications/Orca.app/Contents/MacOS/Orca'
 }
 
+export function isValidAgentId(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  return AGENT_ID_PATTERN.test(value.trim())
+}
+
+export function normalizeWorktreeLaunchSelector(raw: string): string {
+  const trimmed = raw.trim()
+  if (/^(?:id|folder|path|branch|name|identity):/.test(trimmed)) return trimmed
+  return `id:${trimmed}`
+}
+
+export function normalizeLaunchPrompt(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const cleaned = value.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+/g, '').trim()
+  if (!cleaned) return ''
+  const capped = cleaned.length > 2000 ? cleaned.slice(0, 2000).trim() : cleaned
+  return capped.startsWith('-') ? ` ${capped}` : capped
+}
+
+function isAllowedAgentLaunchArgs(args: readonly string[]): boolean {
+  if (args.length < 5 || args[0] !== 'agent' || args[1] !== 'launch' || args[args.length - 1] !== '--json') {
+    return false
+  }
+  let hasAgent = false
+  let hasWorktree = false
+  let hasSurface = false
+  let hasPrompt = false
+  let hasFocus = false
+  for (let i = 2; i < args.length - 1; i += 1) {
+    const tok = args[i]
+    if (tok === '--agent') {
+      if (hasAgent || i + 1 >= args.length - 1 || !isValidAgentId(args[i + 1])) return false
+      hasAgent = true
+      i += 1
+    } else if (tok === '--worktree') {
+      if (hasWorktree || i + 1 >= args.length - 1 || !isValidWorktreeSelector(args[i + 1])) return false
+      hasWorktree = true
+      i += 1
+    } else if (tok === '--surface') {
+      if (hasSurface || i + 1 >= args.length - 1 || !['chat', 'terminal'].includes(args[i + 1])) return false
+      hasSurface = true
+      i += 1
+    } else if (tok === '--prompt') {
+      if (hasPrompt || i + 1 >= args.length - 1 || typeof args[i + 1] !== 'string' || args[i + 1].length > 2010) {
+        return false
+      }
+      hasPrompt = true
+      i += 1
+    } else if (tok === '--focus') {
+      if (hasFocus) return false
+      hasFocus = true
+    } else {
+      return false
+    }
+  }
+  return hasAgent && hasWorktree
+}
+
 export function isAllowedReadOnlyArgs(args: readonly string[]): boolean {
   if (args.length < 2) return false
   if (
@@ -263,6 +330,9 @@ export function isAllowedReadOnlyArgs(args: readonly string[]): boolean {
     Boolean(normalizeChatTitleInput(args[5])) &&
     args[6] === '--json'
   ) {
+    return true
+  }
+  if (isAllowedAgentLaunchArgs(args)) {
     return true
   }
   return false
@@ -489,6 +559,76 @@ export class OrcaCliReadOnlyRunner {
       throw new Error('Invalid session terminal handle')
     }
     return this.runJson(['terminal', 'switch', '--terminal', sessionHandle.trim(), '--json'])
+  }
+
+  async listInstalledAgents(): Promise<InstalledAgentSummary[]> {
+    const res = await this.runJson<{ agents?: InstalledAgentSummary[] }>(['agent', 'installed', '--json'])
+    if (!Array.isArray(res?.agents)) return []
+    return res.agents
+      .filter((a) => a && typeof a.id === 'string' && isValidAgentId(a.id))
+      .map((a) => ({
+        id: a.id.trim(),
+        name: typeof a.name === 'string' && a.name.trim() ? a.name.trim() : a.id.trim(),
+        default: Boolean(a.default)
+      }))
+  }
+
+  async launchAgentChat(params: {
+    agent: string
+    worktreeId: string
+    prompt?: string
+    focus?: boolean
+  }): Promise<LaunchAgentChatResult> {
+    if (!isValidAgentId(params.agent)) {
+      throw new Error('无效的 Agent 类型')
+    }
+    const selector = normalizeWorktreeLaunchSelector(params.worktreeId || '')
+    if (!isValidWorktreeSelector(selector)) {
+      throw new Error('无效的目标工作区')
+    }
+    const safeAgent = params.agent.trim()
+    const safePrompt = normalizeLaunchPrompt(params.prompt)
+    const args: string[] = ['agent', 'launch', '--agent', safeAgent, '--worktree', selector, '--surface', 'chat']
+    if (safePrompt) {
+      args.push('--prompt', safePrompt)
+    }
+    if (params.focus !== false) {
+      args.push('--focus')
+    }
+    args.push('--json')
+    if (!isAllowedReadOnlyArgs(args)) {
+      throw new Error('启动参数未通过校验')
+    }
+    const { stdout } = await this.execImpl(this.binaryPath, args, {
+      env: this.cleanEnv,
+      timeout: Math.max(this.timeoutMs, 20000),
+      maxBuffer: 2 * 1024 * 1024
+    })
+    const res = parseCliJsonEnvelope<Record<string, unknown>>(stdout)
+    const outcome = res && typeof res.outcome === 'object' ? (res.outcome as Record<string, unknown>) : null
+    const receipt = res && typeof res.receipt === 'object' ? (res.receipt as Record<string, unknown>) : null
+    const rawSession =
+      outcome?.sessionId ??
+      outcome?.agentSessionId ??
+      outcome?.orcaSessionId ??
+      receipt?.sessionId ??
+      res?.sessionId ??
+      res?.agentSessionId ??
+      res?.orcaSessionId ??
+      null
+    const sessionId =
+      typeof rawSession === 'string' && rawSession.trim()
+        ? rawSession.trim().replace(/^orca_session_id:/, '')
+        : null
+    const rawTerm = outcome?.terminalId ?? receipt?.terminalId ?? res?.terminalId ?? null
+    const terminalId = typeof rawTerm === 'string' && rawTerm.trim() ? rawTerm.trim() : null
+    const outcomeKind = typeof outcome?.kind === 'string' ? outcome.kind : null
+    return {
+      sessionId,
+      terminalId,
+      outcomeKind,
+      raw: res
+    }
   }
 
   async renameProjectChat(sessionId: string, name: string): Promise<unknown> {
