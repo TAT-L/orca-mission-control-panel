@@ -1742,6 +1742,9 @@
 
     const catKind = task.categoryKind || 'project'
     const catLabel = task.categoryLabel || task.project || '独立提问'
+    const categoryName = catKind === 'project' && catLabel === `项目 · ${task.project}` ? task.project : catLabel
+    const categoryHtml = opts?.groupLabel === catLabel ? '' : `
+      <span class="mc-category kind-${esc(catKind)}" title="${esc(catLabel)}">${renderCategoryIcon(catKind)}<span>${esc(categoryName)}</span></span>`
     const scopeSub = task.scopeSubLabel || task.owner || ''
     const replyState = task.replyState || 'waiting_ai'
     const replyBadgeHtml = renderReplyBadgeHtml(task)
@@ -1876,19 +1879,19 @@
     return `
       <article class="mc-task-row st-${esc(task.status)} rs-${esc(replyState)} ${isCurrentOpen ? 'is-current-open' : ''} ${isDraggable ? 'is-draggable' : ''}" data-task-id="${esc(task.id)}"${isDraggable ? ' draggable="true"' : ''}>
         <div class="mc-task-main" ${openAttr} title="${esc(openTitle)}">
+          <div class="mc-task-heading">
+            <button type="button" class="mc-task-title" title="${esc(task.title)}" aria-label="${esc(openTitle + '，' + task.title)}">${esc(task.title)}</button>
+            ${replyBadgeHtml}
+          </div>
+          ${renameBarHtml}
           <div class="mc-task-eyebrow">
             <div class="mc-task-eyebrow-left">
-              <span class="mc-category kind-${esc(catKind)}" title="${esc(catLabel)}">${renderCategoryIcon(catKind)}<span>${esc(catLabel)}</span></span>
+              ${categoryHtml}
               <span class="mc-scope-sub" title="${esc(scopeSub)}">${esc(scopeSub)}</span>
               <span class="mc-src-tag ${task.layer === 'L1' ? 'l1' : 'l2'}">${esc(task.layer)}</span>
             </div>
-            <div class="mc-task-eyebrow-right">
-              <span class="mc-task-time" title="最后更新时间">${esc(task.updated)}</span>
-              ${replyBadgeHtml}
-            </div>
+            <span class="mc-task-time" title="最后更新时间">${esc(task.updated)}</span>
           </div>
-          <button type="button" class="mc-task-title" title="${esc(task.title)}" aria-label="${esc(openTitle + '，' + task.title)}">${esc(task.title)}</button>
-          ${renameBarHtml}
           ${cardFlowHtml ? `<div class="mc-card-flow">${cardFlowHtml}</div>` : ''}
           <div class="mc-task-status-line">
             <span class="mc-activity-inline ${nextAction ? 'is-action' : ''}" title="${esc(activityDisplayText)}">${esc(activity)}${nextAction ? ' ↗' : ''}</span>
@@ -1977,6 +1980,8 @@
   }
 
   // ===== TODO GROUPS (Minimal: Name + Child Tasks) =====
+  const sectionChevron = '<svg class="mc-sec-chev" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>'
+
   function renderTodoCard(todo) {
     const isExpanded = state.todoExpandedId === todo.id
     const linkedTasks = Array.isArray(todo.linkedTasks) ? todo.linkedTasks : []
@@ -1998,11 +2003,8 @@
         return cnt ? `${cnt} ${s.label}` : ''
       })
       .filter(Boolean)
-    const countLabel = linkedTasks.length === 0
-      ? '0'
-      : doneLinkedCount > 0
-        ? `${doneLinkedCount}/${linkedTasks.length}`
-        : `${linkedTasks.length}`
+    const countLabel = doneLinkedCount ? `${doneLinkedCount}/${linkedTasks.length}` : String(linkedTasks.length)
+    const countHint = `共 ${linkedTasks.length} 项任务，已完成 ${doneLinkedCount} 项`
     const summaryText = statusParts.join(' · ')
     const draft = isExpanded && state.todoDraft && state.todoDraft.id === todo.id ? state.todoDraft : null
     const sectionKey = `todo-sec:${todo.id}`
@@ -2015,16 +2017,14 @@
     const renderOfflineLinkedRow = (lt) => `
       <article class="mc-task-row rs-replied is-draggable" data-task-id="${esc(lt.taskId)}" draggable="true">
         <div class="mc-task-main" data-stop-prop="1" data-todo-open-task="${esc(todo.id)}" data-task-id="${esc(lt.taskId)}" title="点击直达：${esc(lt.title)}">
-          <div class="mc-task-eyebrow">
-            <div class="mc-task-eyebrow-left">
-              <span class="mc-category kind-general">历史对话</span>
-              <span class="mc-scope-sub">${esc(lt.project || lt.owner || '')}</span>
-            </div>
-            <div class="mc-task-eyebrow-right">
-              <button type="button" class="mc-todo-sub-del" data-stop-prop="1" data-todo-unlink-task="${esc(todo.id)}" data-task-id="${esc(lt.taskId)}" title="移出此待办" aria-label="移出此待办">×</button>
-            </div>
+          <div class="mc-task-heading">
+            <button type="button" class="mc-task-title" title="${esc(lt.title)}">${esc(lt.title)}</button>
+            <button type="button" class="mc-todo-sub-del" data-stop-prop="1" data-todo-unlink-task="${esc(todo.id)}" data-task-id="${esc(lt.taskId)}" title="移出此待办" aria-label="移出此待办">×</button>
           </div>
-          <button type="button" class="mc-task-title" title="${esc(lt.title)}">${esc(lt.title)}</button>
+          <div class="mc-task-eyebrow-left">
+            <span class="mc-category kind-general">历史对话</span>
+            <span class="mc-scope-sub">${esc(lt.project || lt.owner || '')}</span>
+          </div>
           <div class="mc-task-status-line">
             <span class="mc-activity-inline">已不在当前活跃列表 · 可尝试直达 ↗</span>
           </div>
@@ -2158,28 +2158,35 @@
 
     const emptyChildHint =
       !isCollapsed && !isExpanded && linkedTasks.length === 0 && !todo.completed
-        ? `<div class="mc-todo-empty-line">暂无归属对话 · 点 + 添加</div>`
+        ? `<div class="mc-todo-empty-line">拖入任务，或点 ＋ 添加</div>`
         : ''
 
     return `
       <section class="mc-task-section mc-todo-sec ${todo.completed ? 'is-completed' : ''} ${isExpanded ? 'is-expanded' : ''}" data-todo-id="${esc(todo.id)}"${todo.completed ? '' : ` data-drop-todo="${esc(todo.id)}"`}>
-        <div class="mc-section-label mc-todo-sec-head" data-section="${esc(sectionKey)}" role="button" tabindex="0" aria-expanded="${!isCollapsed}">
+        <div class="mc-section-label mc-todo-sec-head">
           <button type="button" class="mc-todo-check ${todo.completed ? 'is-done' : ''}" data-stop-prop="1" data-todo-toggle-done="${esc(todo.id)}" aria-label="${todo.completed ? '恢复为待办' : '标记为已完成'}">${checkIcon}</button>
-          <span class="mc-sec-title" title="${esc(todo.title)}">${esc(todo.title)}</span>
-          <span class="mc-todo-sec-count">${esc(countLabel)}</span>
-          <span class="mc-sec-hint">${summaryText ? `<span class="mc-todo-sec-sum">${esc(summaryText)}</span>` : ''}<span class="mc-drop-hint" aria-hidden="true">松开放入</span></span>
-          <span class="mc-todo-sec-actions" data-stop-prop="1">
-            <button type="button" class="mc-icon-action-btn" data-stop-prop="1" data-todo-quick-add-task="${esc(todo.id)}" title="关联已有对话或发起新任务" aria-label="添加子任务">
-              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
+          <div class="mc-sec-body">
+            <button type="button" class="mc-todo-fold" data-section="${esc(sectionKey)}" aria-expanded="${!isCollapsed}" title="${esc(todo.title)}">
+              <span class="mc-sec-title">${esc(todo.title)}</span>
+              <span class="mc-sec-count" title="${esc(countHint)}" aria-label="${esc(countHint)}">${esc(countLabel)}</span>
             </button>
-            <button type="button" class="mc-icon-action-btn" data-stop-prop="1" data-todo-edit="${esc(todo.id)}" title="${isExpanded ? '收起' : '改名或管理子任务'}" aria-label="编辑待办名称">
-              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5a1.6 1.6 0 0 1 2.2 2.2L5.6 12.8 2.5 13.5l.7-3.1 8.3-7.9Z"/></svg>
-            </button>
-            <button type="button" class="mc-icon-action-btn is-danger" data-stop-prop="1" data-todo-delete="${esc(todo.id)}" title="删除待办（可撤销）" aria-label="删除待办">
-              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.8 4.2h10.4M6 4.2V2.8h4v1.4M4.3 4.2l.6 9h6.2l.6-9"/></svg>
-            </button>
-          </span>
-          <svg class="mc-sec-chev" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+            <div class="mc-todo-tools">
+              ${summaryText ? `<span class="mc-sec-hint" title="${esc(summaryText)}">${esc(summaryText)}</span>` : ''}
+              <span class="mc-todo-sec-actions" data-stop-prop="1">
+                <button type="button" class="mc-icon-action-btn" data-stop-prop="1" data-todo-quick-add-task="${esc(todo.id)}" title="关联已有对话或发起新任务" aria-label="添加子任务">
+                  <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
+                </button>
+                <button type="button" class="mc-icon-action-btn" data-stop-prop="1" data-todo-edit="${esc(todo.id)}" title="${isExpanded ? '收起' : '改名或管理子任务'}" aria-label="编辑待办名称">
+                  <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5a1.6 1.6 0 0 1 2.2 2.2L5.6 12.8 2.5 13.5l.7-3.1 8.3-7.9Z"/></svg>
+                </button>
+                <button type="button" class="mc-icon-action-btn is-danger" data-stop-prop="1" data-todo-delete="${esc(todo.id)}" title="删除待办（可撤销）" aria-label="删除待办">
+                  <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.8 4.2h10.4M6 4.2V2.8h4v1.4M4.3 4.2l.6 9h6.2l.6-9"/></svg>
+                </button>
+                <span class="mc-drop-hint" aria-hidden="true">松开放入</span>
+              </span>
+            </div>
+          </div>
+          ${sectionChevron}
         </div>
         ${drawerHtml ? `<div class="mc-todo-sec-drawer">${drawerHtml}</div>` : ''}
         ${isCollapsed ? '' : childCardsHtml}
@@ -2188,20 +2195,35 @@
     `
   }
 
-  function renderTodoSection(key, title, rows, hint, projects, forceOpen) {
+  // The title, count and disclosure stay in the same place in all three views.
+  function renderSectionHeading(key, title, count, hint, collapsed, categoryKind) {
+    const unassigned = key === 'todo:unassigned'
+    const icon = unassigned
+      ? '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 9 4 3.5h8L14.5 9v4h-13zM1.5 9h4l1 1.5h3l1-1.5h4"/></svg>'
+      : categoryKind ? renderCategoryIcon(categoryKind) : ''
+    const label = `
+      <span class="mc-sec-icon" aria-hidden="true">${icon}</span>
+      <span class="mc-sec-body">
+        <span class="mc-sec-name">
+          <span class="mc-sec-title" title="${esc(title)}">${esc(title)}</span>
+          <span class="mc-sec-count">${count}</span>
+        </span>
+        ${hint ? `<span class="mc-sec-hint" title="${esc(hint)}">${esc(hint)}</span>` : ''}
+        ${unassigned ? '<span class="mc-drop-hint" aria-hidden="true">松开移回未归属</span>' : ''}
+      </span>`
+    if (collapsed === null) return `<div class="mc-section-label">${label}</div>`
+    return `<button type="button" class="mc-section-label" data-section="${esc(key)}" aria-expanded="${!collapsed}">
+      ${label}${sectionChevron}
+    </button>`
+  }
+
+  function renderTodoSection(key, title, rows, hint, forceOpen) {
     if (!rows.length) return ''
     const collapsed = !forceOpen && state.collapsedSections.has(key)
-    const label = `<span class="mc-sec-title">${esc(title)}</span>
-      <span class="mc-sec-count">${rows.length}</span>
-      <span class="mc-sec-hint">${esc(hint || '')}</span>`
-    const heading = forceOpen
-      ? `<div class="mc-section-label">${label}</div>`
-      : `<button type="button" class="mc-section-label" data-section="${esc(key)}" aria-expanded="${!collapsed}">
-          ${label}<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
-        </button>`
-    return `<section class="mc-task-section" data-group="${esc(key)}">
+    const heading = renderSectionHeading(key, title, rows.length, hint, forceOpen ? null : collapsed)
+    return `<section class="mc-task-section mc-todo-collection" data-group="${esc(key)}">
       ${heading}
-      ${collapsed ? '' : `<div class="mc-card-list">${rows.map((t) => renderTodoCard(t, projects)).join('')}</div>`}
+      ${collapsed ? '' : rows.map(renderTodoCard).join('')}
     </section>`
   }
 
@@ -2222,14 +2244,9 @@
         if (curExtra) visibleRows = [...visibleRows, curExtra]
       }
     }
-    const label = `<span class="mc-sec-title">${esc(title)}</span>
-      <span class="mc-sec-count">${rows.length}</span>
-      <span class="mc-sec-hint">${esc(hint)}</span>`
-    const heading = focused
-      ? `<div class="mc-section-label">${label}</div>`
-      : `<button type="button" class="mc-section-label" data-section="${esc(key)}" aria-expanded="${!collapsed}">
-          ${label}<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
-        </button>`
+    const byProject = key.startsWith('project:')
+    const heading = renderSectionHeading(key, title, rows.length, hint, focused ? null : collapsed,
+      byProject ? rows[0].categoryKind || 'project' : null)
     const hiddenReplyCount = rows.length - visibleRows.length
     const more = preview && (state.expandedReplies || hiddenReplyCount > 0)
       ? `<button type="button" class="mc-more" data-more-replies aria-expanded="${state.expandedReplies}">
@@ -2238,7 +2255,7 @@
       : ''
     return `<section class="mc-task-section${key === 'todo:unassigned' ? ' mc-unassigned-sec' : ''}" data-group="${esc(key)}"${key === 'todo:unassigned' ? ' data-drop-unassigned="1"' : ''}>
       ${heading}
-      ${collapsed ? '' : `<div class="mc-card-list">${visibleRows.map((r) => renderTaskRow(r)).join('')}${more}</div>`}
+      ${collapsed ? '' : `<div class="mc-card-list">${visibleRows.map((r) => renderTaskRow(r, byProject ? { groupLabel: title } : null)).join('')}${more}</div>`}
     </section>`
   }
 
@@ -2265,7 +2282,7 @@
       if (!tv.doneItems.length) {
         return `<div class="mc-todo-empty-hint"><strong style="font-size:12.5px;">暂无已完成待办</strong><button type="button" class="mc-btn-sm" id="resetTodoFiltersBtn">回到待办视图</button></div>`
       }
-      return renderTodoSection('todo:done', '已完成待办', tv.doneItems, '点击圆圈可恢复', tv.projects, true)
+      return renderTodoSection('todo:done', '已完成待办', tv.doneItems, '点击圆圈可恢复', true)
     }
 
     if (state.todoFilter !== 'open') {
@@ -2278,7 +2295,7 @@
       if (!tv.filtered.length) {
         return `<div class="mc-todo-empty-hint"><strong style="font-size:12.5px;">当前筛选下暂无待办</strong><button type="button" class="mc-btn-sm" id="resetTodoFiltersBtn">回到待办视图</button></div>`
       }
-      return renderTodoSection(`todo:${state.todoFilter}`, tTitle, tv.filtered, tHint, tv.projects, true)
+      return renderTodoSection(`todo:${state.todoFilter}`, tTitle, tv.filtered, tHint, true)
     }
 
     let html = ''
@@ -2294,19 +2311,15 @@
     }
 
     if (unassignedActive.length > 0) {
-      html += renderTaskSection('todo:unassigned', '未归属', unassignedActive, '可拖入上方待办', view)
+      html += renderTaskSection('todo:unassigned', '未归属', unassignedActive, tv.openItems.length ? '可拖入上方待办' : '', view)
     } else if (tv.openItems.length > 0) {
       html += `<section class="mc-task-section mc-unassigned-sec is-empty-drop" data-group="todo:unassigned" data-drop-unassigned="1">
-        <div class="mc-section-label">
-          <span class="mc-sec-title">未归属</span>
-          <span class="mc-sec-count">0</span>
-          <span class="mc-sec-hint"><span class="mc-drop-hint" aria-hidden="true">松开移回未归属</span></span>
-        </div>
+        ${renderSectionHeading('todo:unassigned', '未归属', 0, '', null)}
       </section>`
     }
 
     if (tv.doneItems.length > 0) {
-      html += renderTodoSection('todo:done', '已完成待办', tv.doneItems, '点击圆圈可恢复', tv.projects, false)
+      html += renderTodoSection('todo:done', '已完成待办', tv.doneItems, '点击圆圈可恢复', false)
     }
 
     if (!html) {
